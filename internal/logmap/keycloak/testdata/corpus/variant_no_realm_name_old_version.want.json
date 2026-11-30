@@ -6,6 +6,7 @@
   "event_type": "LOGIN_ERROR",
   "outcome": "error",
   "realm": "realm-1",
+  "user_id": "user-1",
   "username": "alice"
  },
  "time": "2026-11-05T12:00:00Z"

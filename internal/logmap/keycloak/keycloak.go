@@ -34,9 +34,9 @@
 //   - ipAddress is the peer address Keycloak saw. Behind a CDN or proxy that is the
 //     edge, not the visitor, and the line carries no X-Forwarded-For value, so
 //     client_ip is the peer and nothing else is consulted.
-//   - A username or email is personal data. They are emitted as fields (a detector
-//     needs them to group or to read a domain) and never anywhere else; the
-//     detectors keep them out of findings.
+//   - A username, email or user id is personal data. They are emitted as fields (a
+//     detector needs them to group or to read a domain) and never anywhere else; the
+//     detectors keep them out of findings (internal/piiguard).
 //   - Input is hostile: sizes are bounded, parsing is linear, nothing panics.
 package keycloak
 
@@ -78,8 +78,9 @@ func unparsable(format string, a ...any) error {
 // Map turns the JSON bytes of one document into an event.
 //
 // Fields emitted (all strings): event_type, outcome ("success" or "error"),
-// error (when present), client_ip (canonical form of ipAddress, when present),
-// username and email (only when present and not empty, "-" or "null"), realm
+// error (when present), reason (when present and free of control characters),
+// client_ip (canonical form of ipAddress, when present), username, email and
+// user_id (userId) (each only when present and not empty, "-" or "null"), realm
 // (realmName, else realmId) and client_id (clientId). Time is @timestamp; Raw is
 // the input bytes. The one line that is not a key="value" list and still maps is a client-registration
 // policy rejection: only event_type (CLIENT_REGISTRATION_REJECTED) and outcome ("error") are set.
@@ -146,10 +147,18 @@ func Map(doc []byte) (core.Event, error) {
 		}
 		f["client_ip"] = ip.Unmap().String()
 	}
-	for src, dst := range map[string]string{"username": "username", "email": "email", "clientId": "client_id"} {
+	for src, dst := range map[string]string{"username": "username", "email": "email", "clientId": "client_id", "userId": "user_id"} {
 		if v := pairs[src]; present(v) {
 			f[dst] = v
 		}
+	}
+	// reason is a detail, not a header key, so the header rule cannot protect it: text
+	// typed into a detail value written before it (or on a line without one) supplies
+	// it. It is context for a reader, never a judgement. A reason with a control character (a multi-line
+	// exception message) is omitted rather than refusing an event that parsed before
+	// reason was read.
+	if v := pairs["reason"]; present(v) && !hasControl(v) {
+		f["reason"] = v
 	}
 	if v := pairs["realmName"]; present(v) {
 		f["realm"] = v
@@ -190,15 +199,16 @@ func validType(s string) bool {
 }
 
 func printable(s string) bool {
-	if len(s) > 128 {
-		return false
-	}
+	return len(s) <= 128 && !hasControl(s)
+}
+
+func hasControl(s string) bool {
 	for i := 0; i < len(s); i++ {
 		if s[i] < 0x20 || s[i] == 0x7f {
-			return false
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // headerKeys are the keys Keycloak writes itself, before any user-influenced detail

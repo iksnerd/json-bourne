@@ -6,6 +6,7 @@
   "event_type": "REGISTER",
   "outcome": "success",
   "realm": "demo",
+  "user_id": "aaaaaaaa-0000-0000-0000-000000000001",
   "username": "new.user@example.com"
  },
  "time": "2026-11-05T12:00:00Z"

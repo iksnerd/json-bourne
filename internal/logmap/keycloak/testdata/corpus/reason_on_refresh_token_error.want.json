@@ -1,0 +1,12 @@
+{
+ "fields": {
+  "client_id": "web-app",
+  "client_ip": "192.0.2.12",
+  "error": "invalid_token",
+  "event_type": "REFRESH_TOKEN_ERROR",
+  "outcome": "error",
+  "reason": "Invalid refresh token",
+  "realm": "demo"
+ },
+ "time": "2026-11-05T12:00:00Z"
+}

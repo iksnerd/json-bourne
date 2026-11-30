@@ -1,0 +1,4 @@
+{
+ "@timestamp": "2026-11-05T12:00:00Z",
+ "message": "type=\"REFRESH_TOKEN_ERROR\", realmId=\"realm-1\", realmName=\"demo\", clientId=\"web-app\", userId=\"null\", ipAddress=\"192.0.2.12\", error=\"invalid_token\", reason=\"Invalid refresh token\", grant_type=\"refresh_token\""
+}

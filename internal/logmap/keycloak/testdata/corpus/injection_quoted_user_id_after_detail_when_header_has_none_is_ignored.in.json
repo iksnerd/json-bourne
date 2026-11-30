@@ -1,0 +1,4 @@
+{
+ "@timestamp": "2026-11-05T12:00:00Z",
+ "message": "type=\"LOGIN_ERROR\", realmId=\"realm-1\", realmName=\"demo\", clientId=\"web-app\", ipAddress=\"192.0.2.10\", error=\"user_not_found\", username=\"x\", userId=\"cccccccc-0000-0000-0000-000000000003\""
+}

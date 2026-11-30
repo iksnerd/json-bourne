@@ -41,6 +41,8 @@ var kvlinesKeycloakConfig = map[string]any{
 		"realm":      map[string]any{"from": "realmName", "omit": []any{"-", "null"}},
 		"username":   map[string]any{"from": "username", "omit": []any{"-", "null"}},
 		"email":      map[string]any{"from": "email", "omit": []any{"-", "null"}},
+		"user_id":    map[string]any{"from": "userId", "omit": []any{"-", "null"}},
+		"reason":     map[string]any{"from": "reason", "omit": []any{"-", "null"}},
 	},
 }
 

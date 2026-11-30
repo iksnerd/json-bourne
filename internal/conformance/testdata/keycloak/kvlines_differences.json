@@ -18,6 +18,7 @@
    "error": "none",
    "event_type": "LOGIN",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "x"
   },
   "reason": "NOT DEFENDED in kvlines: a successful event has no error key of its own, so the injected error=none is not a duplicate and is emitted as error. The built-in ignores header keys that appear after a detail key. A detector keyed on kvlines' error field would count this success as a failure."
@@ -40,6 +41,18 @@
   "reason": "Duplicate-key policy (injected type repeats the header one): built-in first-wins, kvlines unparsable.",
   "unparsable": true
  },
+ "injection_quoted_user_id_after_detail_when_header_has_none_is_ignored": {
+  "fields": {
+   "client_id": "web-app",
+   "client_ip": "192.0.2.10",
+   "error": "user_not_found",
+   "event_type": "LOGIN_ERROR",
+   "realm": "demo",
+   "user_id": "cccccccc-0000-0000-0000-000000000003",
+   "username": "x"
+  },
+  "reason": "NOT DEFENDED in kvlines: with no userId in the header, a userId after a detail key is taken as the account (here an attacker-chosen value), so a lockout rule keyed on user_id would count the attempt against another account. The built-in ignores a header key after the first detail key and emits no user_id."
+ },
  "injection_unquoted_error_none_in_username_is_unparsable": {
   "fields": {
    "client_id": "web-app",
@@ -47,6 +60,7 @@
    "error": "none",
    "event_type": "LOGIN",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "bob"
   },
   "reason": "Quotes off: the built-in refuses the line (values must be quoted). kvlines parses it with separators ',' and emits the injected error=none on a success event (not a duplicate), a mis-assignment the quoted form does not allow. With quotes off, sanitise on, the comma cannot occur in a value, so this line only arises when sanitising is also off."
@@ -81,9 +95,20 @@
    "error": "invalid_user_credentials",
    "event_type": "LOGIN_ERROR",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   },
   "reason": "The built-in refuses any value over 2048 bytes; kvlines has no per-value limit, only the line limit (set to 16384 here, as the built-in message limit), and emits the value."
+ },
+ "newline_inside_a_value": {
+  "fields": {
+   "client_ip": "192.0.2.1",
+   "error": "user_not_found",
+   "event_type": "LOGIN_ERROR",
+   "reason": "line one\nline two",
+   "username": "bob"
+  },
+  "reason": "A reason with a control character (here a newline): the built-in omits the reason and keeps the event; kvlines emits the value as is, newline included."
  },
  "quote_inside_value": {
   "fields": {
@@ -159,6 +184,7 @@
    "client_ip": "192.0.2.10",
    "error": "invalid_user_credentials",
    "event_type": "LOGIN_ERROR",
+   "user_id": "user-1",
    "username": "alice"
   },
   "reason": "realm: no realmName, so the built-in falls back to realmId and kvlines emits no realm."
@@ -170,6 +196,7 @@
    "error": "invalid_user_credentials",
    "event_type": "LOGIN_ERROR",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "Alice"
   },
   "reason": "Quotes off, sanitising off: the value 'Alice Example, Jr' has a space and a comma. The built-in refuses the line. kvlines ends the value at the first space and silently truncates username to Alice (the bare words after it are skipped). No field is taken from the wrong place, but the value is wrong."
@@ -181,6 +208,7 @@
    "error": "invalid_user_credentials",
    "event_type": "LOGIN_ERROR",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "alice"
   },
   "reason": "Quotes off, sanitise on: the built-in refuses the line (values must be quoted); kvlines is the supported route and maps it fully."
@@ -192,6 +220,7 @@
    "error": "invalid_user_credentials",
    "event_type": "LOGIN_ERROR",
    "realm": "demo",
+   "user_id": "user-1",
    "username": "alice"
   },
   "reason": "Quotes off, sanitising off, a comma in a value: the built-in refuses; kvlines ends the value at the comma and drops the rest (username alice, not alice,bob)."
