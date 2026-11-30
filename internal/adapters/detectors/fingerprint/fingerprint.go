@@ -41,6 +41,7 @@ import (
 
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/httpstatus"
+	"github.com/iksnerd/json-bourne/internal/plural"
 )
 
 // Canonical event field names. A mapper must emit exactly these.
@@ -420,7 +421,7 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 		}
 		filtered := ""
 		if c.filtered > 0 || c.ignored > 0 {
-			filtered = fmt.Sprintf("; %d matching events filtered as noise, %d relayed by ignored infrastructure", c.filtered, c.ignored)
+			filtered = fmt.Sprintf("; %s filtered as noise, %d relayed by ignored infrastructure", plural.Count(c.filtered, "matching event", "matching events"), c.ignored)
 		}
 
 		switch {
@@ -431,8 +432,8 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 			}
 			out = append(out, core.Finding{
 				Detector: d.name, Tag: d.name + ":" + a.ID, Severity: sev, Window: w, Baseline: base, Detail: detail,
-				Summary: fmt.Sprintf("actor %q: %d genuine events against %d in the preceding window; %s%s",
-					a.ID, c.genuine, p.genuine, lastText, filtered),
+				Summary: fmt.Sprintf("actor %q: %s against %d in the preceding window; %s%s",
+					a.ID, plural.Count(c.genuine, "genuine event", "genuine events"), p.genuine, lastText, filtered),
 			})
 		case p.genuine > 0 || c.filtered > 0 || c.ignored > 0:
 			out = append(out, core.Finding{
@@ -451,8 +452,8 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 			}
 			out = append(out, core.Finding{
 				Detector: d.name, Tag: d.name + ":" + a.ID + ":grant", Severity: core.SevCritical, Window: w, Baseline: base, Detail: gd,
-				Summary: fmt.Sprintf("actor %q: %d successful (2xx) grant requests between %s and %s: the actor may hold a valid credential",
-					a.ID, c.grants, c.firstGrant.UTC().Format(time.RFC3339), c.lastGrant.UTC().Format(time.RFC3339)),
+				Summary: fmt.Sprintf("actor %q: %s between %s and %s: the actor may hold a valid credential",
+					a.ID, plural.Count(c.grants, "successful (2xx) grant request", "successful (2xx) grant requests"), c.firstGrant.UTC().Format(time.RFC3339), c.lastGrant.UTC().Format(time.RFC3339)),
 			})
 		}
 	}

@@ -46,6 +46,7 @@ import (
 
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/piiguard"
+	"github.com/iksnerd/json-bourne/internal/plural"
 )
 
 const (
@@ -300,8 +301,8 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 			Tag:      d.name + ":" + l,
 			Severity: core.SevHigh,
 			Window:   w,
-			Summary: fmt.Sprintf("marker %q was sent on %d requests from %d distinct keys (%d with no usable key), first %s, last %s; a header can be sent by anyone, so this shows the marker was sent, not who sent it",
-				l, m.events, len(m.keys), m.unkeyed, m.first.UTC().Format(time.RFC3339), m.last.UTC().Format(time.RFC3339)),
+			Summary: fmt.Sprintf("marker %q was sent on %s from %s (%d with no usable key), first %s, last %s; a header can be sent by anyone, so this shows the marker was sent, not who sent it",
+				l, plural.Count(m.events, "request", "requests"), plural.Count(len(m.keys), "distinct key", "distinct keys"), m.unkeyed, m.first.UTC().Format(time.RFC3339), m.last.UTC().Format(time.RFC3339)),
 			Detail: detail,
 		})
 	}

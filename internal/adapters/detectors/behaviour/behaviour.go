@@ -74,6 +74,7 @@ import (
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/httpstatus"
 	"github.com/iksnerd/json-bourne/internal/piiguard"
+	"github.com/iksnerd/json-bourne/internal/plural"
 	"github.com/iksnerd/json-bourne/internal/severityfloor"
 )
 
@@ -775,14 +776,14 @@ func (d *Detector) Activity(ctx context.Context, cur, prev core.EventReader, w c
 }
 
 func keysPhrase(c actTally) string {
-	n := fmt.Sprint(len(c.keys))
+	n := plural.Count(len(c.keys), "distinct key", "distinct keys")
 	if c.truncated {
 		n = "at least " + n
 	}
 	if c.unkeyed > 0 {
-		return fmt.Sprintf("%s distinct key(s), %d event(s) with no key", n, c.unkeyed)
+		return fmt.Sprintf("%s, %s with no key", n, plural.Count(c.unkeyed, "event", "events"))
 	}
-	return n + " distinct key(s)"
+	return n
 }
 
 func (d *Detector) rare(m *matcher, c, p actTally, baselineEmpty bool, detail map[string]any) *core.Finding {
@@ -798,8 +799,8 @@ func (d *Detector) rare(m *matcher, c, p actTally, baselineEmpty bool, detail ma
 	}
 	return &core.Finding{
 		Severity: sev,
-		Summary: fmt.Sprintf("rare action %q occurred %d time(s) (%s) from %s",
-			m.name, c.total, how, keysPhrase(c)),
+		Summary: fmt.Sprintf("rare action %q occurred %s (%s) from %s",
+			m.name, plural.Count(c.total, "time", "times"), how, keysPhrase(c)),
 		Detail: detail,
 	}
 }
@@ -820,13 +821,13 @@ func (d *Detector) common(m *matcher, c, p actTally, baselineEmpty bool, detail 
 		detail["prev_failure_share"], detail["failure_share_rise"] = pshare, rise
 		detail["baseline_source"] = "action"
 		raised = rise >= d.cfg.MinFailureShareRise-epsilon
-		summary = fmt.Sprintf("failure share of common action %q rose from %.1f%% (%d/%d) to %.1f%% (%d/%d); failures from %d distinct key(s)",
-			m.name, 100*pshare, p.fail, p.total, 100*share, c.fail, c.total, len(c.failKeys))
+		summary = fmt.Sprintf("failure share of common action %q rose from %.1f%% (%d/%d) to %.1f%% (%d/%d); failures from %s",
+			m.name, 100*pshare, p.fail, p.total, 100*share, c.fail, c.total, plural.Count(len(c.failKeys), "distinct key", "distinct keys"))
 	default:
 		detail["baseline_source"] = "none"
 		raised = share >= emptyBaselineMinShare
-		summary = fmt.Sprintf("common action %q fails %.1f%% (%d/%d); no events of it in the preceding window to compare; failures from %d distinct key(s)",
-			m.name, 100*share, c.fail, c.total, len(c.failKeys))
+		summary = fmt.Sprintf("common action %q fails %.1f%% (%d/%d); no events of it in the preceding window to compare; failures from %s",
+			m.name, 100*share, c.fail, c.total, plural.Count(len(c.failKeys), "distinct key", "distinct keys"))
 	}
 	if !raised {
 		return nil

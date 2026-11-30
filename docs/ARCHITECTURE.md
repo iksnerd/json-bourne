@@ -77,6 +77,7 @@ The operations (RFC 0010) are the third way in. `jb.Operations()` and `jb.Call` 
 | `internal/severityfloor` | The one parse and apply of a detector's `min_severity` and `note` (a floor only raises a finding), shared by `behaviour` and `newkey`. | `core` and the standard library. |
 | `internal/estateseam` | Test doubles for the network adapters of the estate functions, carried on the call's context. Not public API; `jb.EstatePorts` no longer exists. | Used by tests and `cmd/jb`. |
 | `internal/httpstatus` | The one parse of an HTTP status out of a mapped field, used by four detectors. | Standard library only. |
+| `internal/plural` | Writes a count with a noun that agrees with it ("1 request", "2 requests") in the detectors' finding summaries. | Standard library only. |
 | `internal/feedloop` | The one per-indicator lookup loop of the `greynoise` and `sansisc` feeds. | `core` and the standard library only. |
 | `internal/guardedhttp` | The one HTTP client with the passive-only guards (dial guard, redirect rules) used by `bgp`, `rdap` and `crtsh`. | Standard library only. |
 | `internal/casefile` | Loads and validates a case directory: `case.yaml`, actor and estate files, the git guard. | The standard library and the YAML package. |

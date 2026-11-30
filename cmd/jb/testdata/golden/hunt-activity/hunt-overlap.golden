@@ -11,6 +11,6 @@ DETECTOR   STATUS  FINDINGS  NOTE
 behaviour  ok      1         
 
 SEVERITY  DETECTOR   TAG                    SUMMARY
-check     behaviour  behaviour:device-code  rare action "device-code" occurred 1 time(s) (new, none in the preceding window) from 1 distinct key(s)
+check     behaviour  behaviour:device-code  rare action "device-code" occurred 1 time (new, none in the preceding window) from 1 distinct key
 --- stderr
 hunting hunt-20261105T120000Z [2026-11-05T11:00:00Z, 2026-11-05T12:00:00Z) with 1 source(s), 1 detector(s)

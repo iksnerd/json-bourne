@@ -63,6 +63,7 @@ import (
 
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/piiguard"
+	"github.com/iksnerd/json-bourne/internal/plural"
 	"github.com/iksnerd/json-bourne/internal/severityfloor"
 )
 
@@ -408,11 +409,11 @@ func (d *Detector) detectPreceding(ctx context.Context, cur, prev core.EventRead
 		var summary string
 		if baselineEmpty {
 			sev-- // one step down: every key is new against an empty window
-			summary = fmt.Sprintf("key %q made %d requests to sensitive paths (%d events in all); no preceding window to compare",
-				shown, kt.hits, kt.events)
+			summary = fmt.Sprintf("key %q made %s to sensitive paths (%s in all); no preceding window to compare",
+				shown, plural.Count(kt.hits, "request", "requests"), plural.Count(kt.events, "event", "events"))
 		} else {
-			summary = fmt.Sprintf("key %q has no events in the preceding window and made %d requests to sensitive paths (%d events in all)",
-				shown, kt.hits, kt.events)
+			summary = fmt.Sprintf("key %q has no events in the preceding window and made %s to sensitive paths (%s in all)",
+				shown, plural.Count(kt.hits, "request", "requests"), plural.Count(kt.events, "event", "events"))
 		}
 		detail := map[string]any{
 			"key_field":              d.cfg.KeyField,

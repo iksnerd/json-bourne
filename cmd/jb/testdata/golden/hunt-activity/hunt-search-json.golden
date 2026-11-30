@@ -38,7 +38,7 @@ exit 0
       "detector": "fingerprint",
       "tag": "fingerprint:actor-a",
       "severity": "check",
-      "summary": "actor \"actor-a\": 1 genuine events against 0 in the preceding window; last genuine activity 2026-11-05T11:02:00Z (window)",
+      "summary": "actor \"actor-a\": 1 genuine event against 0 in the preceding window; last genuine activity 2026-11-05T11:02:00Z (window)",
       "window": [
         "2026-11-05T11:00:00Z",
         "2026-11-05T12:00:00Z"
