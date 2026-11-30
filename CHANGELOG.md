@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-11-30
+
 ### Fixed
 - Detectors: a finding summary's noun now agrees with its count ("1 request from 1 distinct key", not "1 requests from 1 distinct keys"). This covers `signature`, `fingerprint` (genuine events, filtered events, grant requests), `signup` (accounts, attempts), `newkey` (requests and events, with and without the history probe) and `behaviour`, whose "time(s)", "key(s)" and "event(s)" are now real plurals too. Only the summary text changes; tags, severities and `Detail` keys and values do not. A rule that matches a summary by its text may need its pattern updated. One helper writes the count (`internal/plural`, standard library only, with an archtest rule).
 - Keycloak: the mapper emits `user_id` (Keycloak's `userId`) when the line has a real one, so a lockout rule can count accounts. `null` (no account matched) is absent, not emitted. It is personal data: `key_field: user_id` already needs `hash_keys: true` (`internal/piiguard`). `userId` is a header key, so one typed into a detail value is ignored; a corpus case pins it. New field in stored events; no new config key.
