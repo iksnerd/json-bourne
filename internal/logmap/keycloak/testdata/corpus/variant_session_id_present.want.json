@@ -5,6 +5,7 @@
   "event_type": "LOGIN",
   "outcome": "success",
   "realm": "demo",
+  "user_id": "user-1",
   "username": "alice"
  },
  "time": "2026-11-05T12:00:00Z"
