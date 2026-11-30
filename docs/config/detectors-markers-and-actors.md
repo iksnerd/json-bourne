@@ -56,9 +56,9 @@ Each action:
 | `statuses` | any | Only events with one of these statuses match (a creation is a 201, a failed attempt is not). Needs `status_field`. An event whose status cannot be read is not matched and is counted in `unparsable_cur`. |
 | `fields` | none | `name: value` equalities on other event fields, whole-value, exact. |
 | `field_patterns` | none | `name: pattern`, anchored as `path_pattern`. A field may not be in both. |
-| `min_events` | `1` rare, `20` common | Events needed in the current window before the action is judged. Negative is an error. |
+| `min_events` | `1` rare, `20` common | Events of the action needed in the current window before it is judged, counted across all keys: three events from three different keys meet `min_events: 3`. Events with no usable key count; events from `ignore_keys` or an ignored user agent do not. For a per-client threshold use `min_events_per_key`. Negative is an error. |
 | `fail_statuses` | detector's | `common` only. |
-| `min_events_per_key` | `0` (off) | `rare` only. The action fires only when at least one key (`key_field`) has this many matching events in the current window. Both conditions hold together: `cur_events >= min_events` and some key `>= min_events_per_key`. Negative is an error. See the truncation rule below. |
+| `min_events_per_key` | `0` (off) | `rare` only. The action fires only when at least one single key (`key_field`) has this many matching events in the current window; events with no key never count toward it. Both conditions hold together: `cur_events >= min_events` and some key `>= min_events_per_key`. Negative is an error. See the truncation rule below. |
 | `min_severity` | none | `rare` only. A floor, not an override: the severity becomes the greater of the computed one and this one. One of `activity`, `high`, `critical`; `info` and `check` are refused because they can never raise a rare finding. |
 | `note` | none | `rare` only. Text carried in the finding as `Detail["note"]`. Required with `min_severity: critical`. |
 
