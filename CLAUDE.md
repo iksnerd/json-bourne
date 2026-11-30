@@ -26,6 +26,7 @@ Evidence-first incident response for when you are being attacked. Go, DuckDB, co
 - `internal/severityfloor`: the one parse-and-apply of a detector's `min_severity` and `note` (`behaviour`, `newkey`).
 - `internal/estateseam`: test doubles for the estate network adapters, on the call's context. Not public API (`jb.EstatePorts` is gone).
 - `internal/httpstatus`: the one parse of an HTTP status out of a mapped field (`authspike`, `behaviour`, `fingerprint`, `signup`). Standard library only.
+- `internal/plural`: a count with a noun that agrees with it ("1 request", "2 requests") for the detectors' finding summaries. Standard library only.
 - `internal/feedloop`: the one per-indicator lookup loop (address check, rate-limit stop, per-run cap, context, interval) of the `greynoise` and `sansisc` feeds. `internal/core` and the standard library only.
 - `internal/guardedhttp`: the one HTTP client with the passive-only guards (dial guard, redirect rules) used by `bgp`, `rdap` and `crtsh`. Standard library only.
 - `contract/`: a separate Go module of consumer tests that import only `jb` and `sdk`. It parses the command-to-function table of `docs/LIBRARY.md`, so keep that table's format. `go test` at the root does not run it; CI runs it on tags (`cd contract && go test -race -count=1 ./...`).

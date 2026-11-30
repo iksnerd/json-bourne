@@ -9,6 +9,7 @@ import (
 
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/piiguard"
+	"github.com/iksnerd/json-bourne/internal/plural"
 )
 
 // History limits (RFC 0014).
@@ -204,8 +205,8 @@ func (d *Detector) DetectWithHistory(ctx context.Context, cur, prev core.EventRe
 			Severity: sev,
 			Window:   w,
 			Baseline: base,
-			Summary: fmt.Sprintf("key %q has %d events of any kind in the %s before the window (fewer than %d) and made %d requests to sensitive paths (%d events in all)",
-				shown, n, hc.Lookback, hc.MinEvents, kt.hits, kt.events),
+			Summary: fmt.Sprintf("key %q has %s of any kind in the %s before the window (fewer than %d) and made %s to sensitive paths (%s in all)",
+				shown, plural.Count(n, "event", "events"), hc.Lookback, hc.MinEvents, plural.Count(kt.hits, "request", "requests"), plural.Count(kt.events, "event", "events")),
 			Detail: detail,
 		})
 	}

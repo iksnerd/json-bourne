@@ -71,6 +71,7 @@ import (
 
 	"github.com/iksnerd/json-bourne/internal/core"
 	"github.com/iksnerd/json-bourne/internal/httpstatus"
+	"github.com/iksnerd/json-bourne/internal/plural"
 )
 
 const (
@@ -457,10 +458,10 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 		var summary string
 		if baselineEmpty {
 			sev-- // one step down: nothing to compare against
-			summary = fmt.Sprintf("%d accounts created (%d attempts); no preceding window to compare", ct.creations, ct.attempts)
+			summary = fmt.Sprintf("%s created (%s); no preceding window to compare", accounts(ct.creations), attempts(ct.attempts))
 		} else {
-			summary = fmt.Sprintf("%d accounts created (%d attempts) against %d (%d attempts) in the preceding window",
-				ct.creations, ct.attempts, pt.creations, pt.attempts)
+			summary = fmt.Sprintf("%s created (%s) against %d (%s) in the preceding window",
+				accounts(ct.creations), attempts(ct.attempts), pt.creations, attempts(pt.attempts))
 			if pt.creations > 0 {
 				dt["creations_multiple"] = float64(ct.creations) / float64(pt.creations)
 			}
@@ -487,8 +488,8 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 		var summary string
 		if baselineEmpty {
 			sev--
-			summary = fmt.Sprintf("%d failed signup attempts and %d accounts created (failure share %.1f%%); no preceding window to compare",
-				failedCur, ct.creations, 100*share)
+			summary = fmt.Sprintf("%s and %s created (failure share %.1f%%); no preceding window to compare",
+				plural.Count(failedCur, "failed signup attempt", "failed signup attempts"), accounts(ct.creations), 100*share)
 		} else {
 			if pt.attempts > 0 {
 				dt["failure_share_prev"] = float64(failedPrev) / float64(pt.attempts)
@@ -496,8 +497,9 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 			if failedPrev > 0 {
 				dt["failed_attempts_multiple"] = float64(failedCur) / float64(failedPrev)
 			}
-			summary = fmt.Sprintf("%d failed signup attempts and %d accounts created (failure share %.1f%%) against %d failed attempts and %d created in the preceding window",
-				failedCur, ct.creations, 100*share, failedPrev, pt.creations)
+			summary = fmt.Sprintf("%s and %s created (failure share %.1f%%) against %s and %d created in the preceding window",
+				plural.Count(failedCur, "failed signup attempt", "failed signup attempts"), accounts(ct.creations), 100*share,
+				plural.Count(failedPrev, "failed attempt", "failed attempts"), pt.creations)
 		}
 		out = append(out, core.Finding{
 			Detector: d.name, Tag: d.name + ":attempts", Severity: sev,
@@ -521,13 +523,17 @@ func (d *Detector) Detect(ctx context.Context, cur, prev core.EventReader, w cor
 		out = append(out, core.Finding{
 			Detector: d.name, Tag: d.name + ":disposable:" + dom, Severity: sev,
 			Window: w, Baseline: base,
-			Summary: fmt.Sprintf("%d of %d accounts created with an address on the listed domain %q (%d in the preceding window)",
-				n, ct.creations, dom, pt.disposable[dom]),
+			Summary: fmt.Sprintf("%d of %s created with an address on the listed domain %q (%d in the preceding window)",
+				n, accounts(ct.creations), dom, pt.disposable[dom]),
 			Detail: dt,
 		})
 	}
 	return out, nil
 }
+
+// accounts and attempts write a count with its noun in the summaries.
+func accounts(n int) string { return plural.Count(n, "account", "accounts") }
+func attempts(n int) string { return plural.Count(n, "attempt", "attempts") }
 
 func sum(m map[string]int) int {
 	n := 0

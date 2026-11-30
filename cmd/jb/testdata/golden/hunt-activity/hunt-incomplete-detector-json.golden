@@ -33,7 +33,7 @@ exit 1
       "detector": "behaviour",
       "tag": "behaviour:device-code",
       "severity": "check",
-      "summary": "rare action \"device-code\" occurred 1 time(s) (new, none in the preceding window) from 1 distinct key(s)",
+      "summary": "rare action \"device-code\" occurred 1 time (new, none in the preceding window) from 1 distinct key",
       "window": [
         "2026-11-05T11:00:00Z",
         "2026-11-05T12:00:00Z"

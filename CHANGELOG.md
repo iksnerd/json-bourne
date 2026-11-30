@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+- Detectors: a finding summary's noun now agrees with its count ("1 request from 1 distinct key", not "1 requests from 1 distinct keys"). This covers `signature`, `fingerprint` (genuine events, filtered events, grant requests), `signup` (accounts, attempts), `newkey` (requests and events, with and without the history probe) and `behaviour`, whose "time(s)", "key(s)" and "event(s)" are now real plurals too. Only the summary text changes; tags, severities and `Detail` keys and values do not. A rule that matches a summary by its text may need its pattern updated. One helper writes the count (`internal/plural`, standard library only, with an archtest rule).
+
 ### Docs
 - A glossary (`docs/GLOSSARY.md`), a data-flow diagram and a "Start here" section in `docs/ARCHITECTURE.md`. The package table now lists every `internal/` package. A test (`TestArchitectureDocMatchesCode`) keeps the table, the glossary links and the operation and command counts equal to the code. The checkers also run a shared, language-neutral conformance corpus (`internal/archtest/testdata/docs-code-links-corpus/`). The README no longer says the project is private and now shows how to download and verify a release binary. The example endpoint paths in RFC 0014 and the account-abuse config page are generic.
 - RFC 0020 (draft, parked): a Loki source, reachable through a Grafana data source proxy. Nothing is built.
