@@ -100,6 +100,16 @@
   },
   "reason": "The built-in refuses any value over 2048 bytes; kvlines has no per-value limit, only the line limit (set to 16384 here, as the built-in message limit), and emits the value."
  },
+ "newline_inside_a_value": {
+  "fields": {
+   "client_ip": "192.0.2.1",
+   "error": "user_not_found",
+   "event_type": "LOGIN_ERROR",
+   "reason": "line one\nline two",
+   "username": "bob"
+  },
+  "reason": "A reason with a control character (here a newline): the built-in omits the reason and keeps the event; kvlines emits the value as is, newline included."
+ },
  "quote_inside_value": {
   "fields": {
    "client_ip": "192.0.2.21",
