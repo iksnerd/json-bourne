@@ -129,6 +129,30 @@ func TestMinEventsPerKeyCombinesWithMinEvents(t *testing.T) {
 	}
 }
 
+// min_events is the action's total in the window across every key, events with no
+// key included; only min_events_per_key looks at a single key. A consumer read
+// min_events as per key, so pin the difference.
+func TestMinEventsCountsAcrossKeysPerKeyDoesNot(t *testing.T) {
+	prev := events(win.Previous(), noise())
+	spread := events(win, noise(),
+		adminEvents("198.51.100.1", 1), adminEvents("198.51.100.2", 1),
+		ev{path: "/admin/login", method: "POST", n: 1, noKey: true})
+
+	c := floorCfg(func(a *Action) { a.MinEvents = 3 })
+	fs, err := detect(t, c, spread, prev)
+	if err != nil || len(fs) != 1 {
+		t.Fatalf("min_events 3 over two keys and one unkeyed event: fs=%v err=%v", fs, err)
+	}
+	if fs[0].Detail["cur_events"] != 3 || fs[0].Detail["keys_cur"] != 2 || fs[0].Detail["unkeyed_cur"] != 1 {
+		t.Errorf("detail %+v", fs[0].Detail)
+	}
+
+	c = floorCfg(func(a *Action) { a.MinEvents, a.MinEventsPerKey = 3, 3 })
+	if fs, err := detect(t, c, spread, prev); err != nil || len(fs) != 0 {
+		t.Fatalf("min_events_per_key 3 with no key above 1: fs=%v err=%v", fs, err)
+	}
+}
+
 func TestHotKeyIsHashedWithHashKeys(t *testing.T) {
 	c := perKey(2)
 	c.KeyField, c.HashKeys, c.IgnoreKeys = "email", true, nil

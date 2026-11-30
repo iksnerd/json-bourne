@@ -124,8 +124,9 @@ type Action struct {
 	Fields        map[string]string `yaml:"fields"`
 	FieldPatterns map[string]string `yaml:"field_patterns"`
 
-	// MinEvents: events needed in the current window. Default 1 for rare, 20 for
-	// common.
+	// MinEvents: events of the action needed in the current window, counted
+	// across all keys (unkeyed events included, ignored ones not). Default 1 for
+	// rare, 20 for common. MinEventsPerKey is the per-key threshold.
 	MinEvents int `yaml:"min_events"`
 	// FailStatuses overrides Config.FailStatuses for this action (common only).
 	FailStatuses []int `yaml:"fail_statuses"`
