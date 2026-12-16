@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
+	"syscall"
 	"time"
 
 	"github.com/iksnerd/json-bourne/internal/core"
@@ -23,6 +26,46 @@ const (
 	// returns 10k but the JSON blows up memory and the result is unusable in a terminal.
 	MaxWindow = 2000
 )
+
+// retryDelays is the wait before each retry of a request that got no answer, so
+// a search makes len(retryDelays)+1 attempts. A package variable, with the two
+// seams below, so a test does not sleep.
+var retryDelays = []time.Duration{250 * time.Millisecond, time.Second}
+
+// retrySleep waits d or until ctx ends, and returns the ctx error in that case.
+var retrySleep = func(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// retryNotice leaves a trace when a request needed a retry, because the retry
+// hides a cause nobody has found yet. It carries the kind of failure and the
+// attempt count, never the URL, the key or a body.
+var retryNotice = func(msg string) { fmt.Fprintln(os.Stderr, msg) }
+
+// noAnswer reports whether err from http.Client.Do means the request got no
+// answer from Kibana, so repeating the read-only search is safe: the connection
+// was refused or reset, or it closed before a response header arrived (EOF).
+// Not retried: a caller's cancel or deadline (checked before this), a client
+// timeout (a slow query; retrying would multiply the load), a TLS or DNS
+// failure (configuration, not a blip), and anything after a response started.
+func noAnswer(err error) (kind string, ok bool) {
+	switch {
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "connection refused", true
+	case errors.Is(err, syscall.ECONNRESET):
+		return "connection reset", true
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "connection closed before a response", true
+	}
+	return "", false
+}
 
 // Client talks to one Kibana instance.
 type Client struct {
@@ -63,6 +106,9 @@ type response struct {
 // The body is passed through untouched — this is deliberate. Every query the team
 // has ever needed is an ES DSL fragment; abstracting it away would only mean
 // re-discovering the syntax later.
+//
+// A refused or reset connection is retried (see noAnswer and retryDelays); an HTTP
+// status, a decode error and a client timeout are not.
 func (c *Client) search(ctx context.Context, index string, body map[string]any) (*response, error) {
 	payload, err := json.Marshal(map[string]any{
 		"params": map[string]any{
@@ -74,27 +120,35 @@ func (c *Client) search(ctx context.Context, index string, body map[string]any) 
 		return nil, fmt.Errorf("marshal query: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+SearchPath, bytes.NewReader(payload))
-	if err != nil {
-		return nil, err
-	}
-	// The four headers below are what Kibana's internal API requires. Missing any
-	// one of them returns 400/401 with a misleading message.
-	req.Header.Set("Authorization", "ApiKey "+c.key)
-	req.Header.Set("kbn-xsrf", "true")
-	req.Header.Set("x-elastic-internal-origin", "Kibana")
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.HTTP.Do(req)
-	if err != nil {
+	var resp *http.Response
+	attempts := 0
+	for {
+		attempts++
+		resp, err = c.do(ctx, payload)
+		if err == nil {
+			break
+		}
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}
-		// The key travels in a header, never in the URL, so the url.Error is safe to wrap.
-		return nil, fmt.Errorf("%w: kibana request: %w", core.ErrSourceUnavailable, err)
+		var be buildError
+		if errors.As(err, &be) {
+			return nil, be.error // a malformed URL: not a Kibana outage, as before
+		}
+		kind, retry := noAnswer(err)
+		if !retry || attempts > len(retryDelays) {
+			if retry {
+				// The key travels in a header, never in the URL, so the url.Error is safe to wrap.
+				return nil, fmt.Errorf("%w: kibana request after %d attempts: %w", core.ErrSourceUnavailable, attempts, err)
+			}
+			return nil, fmt.Errorf("%w: kibana request: %w", core.ErrSourceUnavailable, err)
+		}
+		retryNotice(fmt.Sprintf("kibana: %s, retrying (attempt %d of %d)", kind, attempts+1, len(retryDelays)+1))
+		if err := retrySleep(ctx, retryDelays[attempts-1]); err != nil {
+			return nil, err
+		}
 	}
 	defer resp.Body.Close()
-
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%w: read kibana response: %w", core.ErrSourceUnavailable, err)
@@ -160,6 +214,24 @@ func (c *Client) search(ctx context.Context, index string, body map[string]any) 
 		}
 	}
 	return out, nil
+}
+
+// buildError marks a request that could not be built, which no retry can fix.
+type buildError struct{ error }
+
+// do sends one attempt. The body is rebuilt each time, so a retry sends it whole.
+func (c *Client) do(ctx context.Context, payload []byte) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.URL+SearchPath, bytes.NewReader(payload))
+	if err != nil {
+		return nil, buildError{err}
+	}
+	// The four headers below are what Kibana's internal API requires. Missing any
+	// one of them returns 400/401 with a misleading message.
+	req.Header.Set("Authorization", "ApiKey "+c.key)
+	req.Header.Set("kbn-xsrf", "true")
+	req.Header.Set("x-elastic-internal-origin", "Kibana")
+	req.Header.Set("Content-Type", "application/json")
+	return c.HTTP.Do(req)
 }
 
 // decodeNumbers decodes raw into v keeping every number as a json.Number.

@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Fixed
+- Kibana: a search whose connection is refused or reset (or closed before any reply) is retried inside the same call, 3 attempts in all, after waits of 250 ms and 1 s. A one-off refusal no longer makes every watcher report `watch-incomplete` for a cycle; a persistent one still does, with "after 3 attempts" in the error. HTTP statuses, partial or malformed replies, client timeouts and a cancelled context are not retried. Each retry writes one line to stderr, because the cause on the Kibana side is not known and the retry must not hide it. Documented in `docs/config/sources.md`.
+
 ## [0.12.2] - 2026-11-30
 
 ### Fixed

@@ -178,6 +178,7 @@ func TestUnauthorizedIsSourceUnavailable(t *testing.T) {
 }
 
 func TestRefusedConnectionIsSourceUnavailable(t *testing.T) {
+	noWait(t)
 	srv := httptest.NewServer(http.NotFoundHandler())
 	srv.Close() // nothing listens any more
 	_, err := collect(t, newSource(srv, 2), context.Background())
