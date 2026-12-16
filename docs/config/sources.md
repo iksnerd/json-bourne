@@ -21,6 +21,10 @@ Reads Elasticsearch through the Kibana search proxy (`POST /internal/search/es`)
 
 Caveat from the code: every built-in mapper reads the event time from the document's `@timestamp` (RFC 3339), whatever `time_field` is. `time_field` changes the query, not the mapping. A document without a parsable `@timestamp` stops the fetch with an error.
 
+### When Kibana does not answer
+
+A search whose connection is refused or reset (or closed before any reply) is repeated inside the same call, up to 3 attempts in all, after waits of 250 ms and 1 s. A cycle that recovers within them is complete, and the retry writes one line to stderr (`kibana: connection refused, retrying (attempt 2 of 3)`; no URL, no key). Only when all attempts fail is the source `unavailable` and the hunt or watch cycle incomplete; the error then says "after 3 attempts". An HTTP error status, a partial reply, a malformed reply and a timeout are not retried. The retry hides a blip; it is not a diagnosis. If the stderr lines keep appearing, the cause is on the Kibana side (ingress or load balancer) and still needs finding.
+
 ### What leaves the machine: `jb doctor` and the history probe
 
 `jb doctor` lists, per source, what leaves the machine (the "Leaves" text): the search query and the API key, to the Kibana host. A source with `key_match` adds a line: when a `newkey` detector uses `history`, its candidate keys (the values of `key_field`, such as client addresses) are sent to this index, in the body of a count request, never in the URL. The index is one the detector already reads.
