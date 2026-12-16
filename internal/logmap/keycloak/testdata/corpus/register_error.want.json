@@ -3,6 +3,7 @@
   "client_id": "web-app",
   "client_ip": "198.51.100.8",
   "email": "dup@example.com",
+  "email_domain": "example.com",
   "error": "email_in_use",
   "event_type": "REGISTER_ERROR",
   "outcome": "error",

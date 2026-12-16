@@ -80,7 +80,7 @@ func unparsable(format string, a ...any) error {
 // Fields emitted (all strings): event_type, outcome ("success" or "error"),
 // error (when present), reason (when present and free of control characters),
 // client_ip (canonical form of ipAddress, when present), username, email and
-// user_id (userId) (each only when present and not empty, "-" or "null"), realm
+// user_id (userId) (each only when present and not empty, "-" or "null"), email_domain (derived: the lower-case text after the last "@" of email, else of username, when it has that shape; never the local part), realm
 // (realmName, else realmId) and client_id (clientId). Time is @timestamp; Raw is
 // the input bytes. The one line that is not a key="value" list and still maps is a client-registration
 // policy rejection: only event_type (CLIENT_REGISTRATION_REJECTED) and outcome ("error") are set.
@@ -152,6 +152,14 @@ func Map(doc []byte) (core.Event, error) {
 			f[dst] = v
 		}
 	}
+	// email_domain is derived, not read: the text after the last "@" of the email, or of the
+	// username when the email has no such shape. The local part is dropped here, so a rule can group
+	// by domain without holding an address.
+	if dom := domainOf(f["email"]); dom != "" {
+		f["email_domain"] = dom
+	} else if dom := domainOf(f["username"]); dom != "" {
+		f["email_domain"] = dom
+	}
 	// reason is a detail, not a header key, so the header rule cannot protect it: text
 	// typed into a detail value written before it (or on a line without one) supplies
 	// it. It is context for a reader, never a judgement. A reason with a control character (a multi-line
@@ -166,6 +174,32 @@ func Map(doc []byte) (core.Event, error) {
 		f["realm"] = v
 	}
 	return core.Event{Time: t, Fields: f, Raw: bytes.Clone(doc)}, nil
+}
+
+// domainOf returns the lower-case domain of an address (the text after the last "@", trailing
+// dots removed), or "" when v is not local@domain with a plausible domain. It mirrors the
+// signup detector's domainOf. A domain with a space, a quote, a comma, a bracket or a control
+// character is refused, so a value that only looks like an address cannot put text into a field.
+func domainOf(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	i := strings.LastIndex(s, "@")
+	if i <= 0 {
+		return ""
+	}
+	dom := strings.ToLower(strings.TrimRight(s[i+1:], "."))
+	if dom == "" || len(dom) > 253 {
+		return ""
+	}
+	for j := 0; j < len(dom); j++ {
+		c := dom[j]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_' || c >= 0x80) {
+			return ""
+		}
+	}
+	return dom
 }
 
 func present(v string) bool { return v != "" && v != "-" && v != "null" }

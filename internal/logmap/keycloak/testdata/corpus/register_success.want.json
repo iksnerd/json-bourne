@@ -3,6 +3,7 @@
   "client_id": "web-app",
   "client_ip": "198.51.100.7",
   "email": "new.user@example.com",
+  "email_domain": "example.com",
   "event_type": "REGISTER",
   "outcome": "success",
   "realm": "demo",

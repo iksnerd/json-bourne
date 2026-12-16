@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- Keycloak: the mapper emits `email_domain`, the text after the last `@` of `email` (else of `username`), lower-cased, trailing dots removed, only when that text is a plausible domain. A `behaviour` rule with `key_field: email_domain` can now count registrations per mail domain, for example three `REGISTER` events on one domain in a window, with `ignore_keys` for large providers. The field holds no local part, so it is not in the personal-field list (`internal/piiguard`) and needs no `hash_keys`; `email`, `username` and `user_id` still do. The domain is shown in a finding. New field in stored events and in `docs/config/mappers.md`; no new config key. Three corpus cases gain the field; a config test runs a source and a `behaviour` rule end to end.
+
 ## [0.12.3] - 2026-12-16
 
 ### Fixed
