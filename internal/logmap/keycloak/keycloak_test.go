@@ -205,3 +205,83 @@ func TestClientRegistrationRejectNeedsTheServiceName(t *testing.T) {
 		t.Fatalf("err = %v, want ErrUnparsable", err)
 	}
 }
+
+// kcDoc wraps one Keycloak event line in a document.
+func kcDoc(t *testing.T, msg string) []byte {
+	t.Helper()
+	doc, err := json.Marshal(map[string]string{"@timestamp": "2026-12-16T09:00:00Z", "message": msg})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return doc
+}
+
+// email_domain is the part of the address after the last "@", lower-cased, with trailing dots
+// removed. It is derived so a plain behaviour rule can group registrations by domain. Without a
+// usable address the field is absent, never empty.
+func TestEmailDomain(t *testing.T) {
+	const local = "zq-local-part-7"
+	for _, tc := range []struct {
+		name, attrs, want string // want "" means the field must be absent
+	}{
+		{"normal address", `email="` + local + `@example.com"`, "example.com"},
+		{"upper case", `email="` + local + `@Example.COM"`, "example.com"},
+		{"subdomain", `email="` + local + `@mail.eu.example.com"`, "mail.eu.example.com"},
+		{"trailing dot", `email="` + local + `@example.com."`, "example.com"},
+		{"multiple at signs, last one counts", `email="` + local + `@evil.test@example.com"`, "example.com"},
+		{"no at sign", `email="` + local + `"`, ""},
+		{"empty address", `email=""`, ""},
+		{"placeholder dash", `email="-"`, ""},
+		{"nothing after the at sign", `email="` + local + `@"`, ""},
+		{"nothing before the at sign", `email="@example.com"`, ""},
+		{"domain with a space", `email="` + local + `@exa mple.com"`, ""},
+		{"no email, username has the shape", `username="` + local + `@Example.com"`, "example.com"},
+		{"no email, username is a plain name", `username="` + local + `"`, ""},
+		{"email wins over username", `email="` + local + `@example.com", username="` + local + `@other.example"`, "example.com"},
+		{"email without the shape, username has it", `email="` + local + `", username="` + local + `@example.com"`, "example.com"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, err := Map(kcDoc(t, `type="REGISTER", realmName="demo", clientId="web-app", ipAddress="203.0.113.9", `+tc.attrs))
+			if err != nil {
+				t.Fatalf("Map: %v", err)
+			}
+			got, present := ev.Fields["email_domain"]
+			if tc.want == "" {
+				if present {
+					t.Fatalf("email_domain = %v, want the field absent", got)
+				}
+			} else if got != tc.want {
+				t.Fatalf("email_domain = %v, want %q", got, tc.want)
+			}
+			// The local part reaches only the two fields that already carried it.
+			for k, v := range ev.Fields {
+				if k == "email" || k == "username" {
+					continue
+				}
+				if s, _ := v.(string); strings.Contains(s, local) {
+					t.Errorf("field %q = %q carries the local part", k, s)
+				}
+			}
+		})
+	}
+}
+
+// The first email wins, as for every other key, so text typed into a later value cannot replace
+// the domain of the address Keycloak wrote first.
+func TestEmailDomainCannotBeInjected(t *testing.T) {
+	ev, err := Map(kcDoc(t, `type="LOGIN_ERROR", realmName="demo", clientId="web-app", ipAddress="203.0.113.9", error="user_not_found", username="x", email="a@example.com"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ev.Fields["email_domain"]; got != "example.com" {
+		t.Fatalf("email_domain = %v, want example.com", got)
+	}
+	// A second email typed into a later value loses to the first one Keycloak wrote.
+	ev, err = Map(kcDoc(t, `type="REGISTER", realmName="demo", clientId="web-app", ipAddress="203.0.113.9", email="a@example.com", username="x\", email=\"b@evil.test"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ev.Fields["email_domain"]; got != "example.com" {
+		t.Fatalf("email_domain = %v, want example.com (the first email wins)", got)
+	}
+}

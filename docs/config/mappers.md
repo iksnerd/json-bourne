@@ -7,7 +7,7 @@ A mapper turns one document's `_source` into an event. All mappers produce the s
 | Mapper | Reads | Fields it emits |
 |---|---|---|
 | `default` | any JSON document | The whole `_source`, unchanged. Use it when the index already has top-level fields. |
-| `keycloak` | the Keycloak event line in `message`, `key="value", key="value"` | `event_type`, `outcome` (`success` or `error`), `error` and `reason` when present, `client_ip`, `realm`, `client_id`, and `username`, `email` and `user_id` only when the line has a real one. No HTTP status: a Keycloak event has none. |
+| `keycloak` | the Keycloak event line in `message`, `key="value", key="value"` | `event_type`, `outcome` (`success` or `error`), `error` and `reason` when present, `client_ip`, `realm`, `client_id`, and `username`, `email` and `user_id` only when the line has a real one, and `email_domain`: the text after the last `@` of `email` (else of `username`), lower-cased, trailing dots removed, present only when that text is a plausible domain. It holds no local part, so `key_field: email_domain` needs no `hash_keys`; a finding shows the domain. No HTTP status: a Keycloak event has none. |
 | `nginx_ingress` | the nginx access line in `message` | `client_ip`, `method`, `path` (query string removed), `status` (number), `user_agent`, and `referer` when the line has one. |
 | `request_dump` | an application request logged as a text dump in `message` (`=== Request Info ===`, then `method = ...`, `path = ...` and one `header = NAME    value = VALUE` line per header). Takes a `mapper_config`. | `method`, `path` (query string removed), `client_ip` (only from the header you name), `user_agent`, and one field per `header_fields` entry. No `status`: the response is another log record. |
 
