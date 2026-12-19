@@ -166,6 +166,9 @@ const (
 // sourceNote is the NOTE column of a source row: the error, or what a zero means.
 func sourceNote(s app.SourceResult) string {
 	if s.NoMatch() {
+		if s.IndexDocs == 0 { // a source that cannot count (loki) proved itself alive by returning a line
+			return s.NoMatchText() + " (the source returned a line in the window without the filter; it does not count them)"
+		}
 		return fmt.Sprintf("%s (%d document(s) in the window and the one before it without the filter)", s.NoMatchText(), s.IndexDocs)
 	}
 	return errText(s.Err)

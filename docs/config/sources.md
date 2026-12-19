@@ -1,6 +1,6 @@
 # Sources
 
-This page covers the `kibana` source: its keys, the filter, ad-hoc search and past windows.
+This page covers the `kibana` source (the `loki` source is on [its own page](loki.md)): its keys, the filter, ad-hoc search and past windows.
 
 ## `type: kibana`
 

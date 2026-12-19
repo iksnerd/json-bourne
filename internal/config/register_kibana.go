@@ -251,6 +251,8 @@ func (s kibanaSpec) withSearch(terms []string, field string) sourceSpec {
 	return s
 }
 
+func (s kibanaSpec) mapperDeclared() (string, map[string]any) { return s.Mapper, s.MapperConfig }
+
 func (s kibanaSpec) validate() error {
 	if s.SearchField != "" && !filterField.MatchString(s.SearchField) {
 		return errors.New("search_field must be 1-128 characters of letters, digits, _ @ . -")
@@ -378,29 +380,42 @@ func (s kibanaSpec) build(env Env) (core.Source, error) {
 	if s.KeyMatch != nil {
 		src.KeyMatch = &kibana.KeyMatch{Field: s.KeyMatch.Field, Mode: s.KeyMatch.Mode}
 	}
-	if name, isPlugin := pluginName(s.Mapper); isPlugin {
+	m, batch, err := buildMapper(s.Mapper, s.MapperConfig, env)
+	if err != nil {
+		return nil, err
+	}
+	src.Map, src.Batch = m, batch
+	return src, nil
+}
+
+// buildMapper builds what a source's `mapper:` names: a built-in mapper (the second result
+// is nil; a nil mapper means the source's own default) or an allowlisted plugin host (the
+// first result is nil). The value was validated at load. It is shared by every log source.
+func buildMapper(mapper string, cfg map[string]any, env Env) (kibana.Mapper, core.BatchMapper, error) {
+	if name, isPlugin := pluginName(mapper); isPlugin {
 		al, err := PluginAllowlist()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		entry, err := al.Lookup(name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// One host, so one child process, per source per run. Runtime.Close ends it.
-		h, err := plugin.NewHost(plugin.Options{Entry: entry, Config: s.MapperConfig, Env: env})
+		h, err := plugin.NewHost(plugin.Options{Entry: entry, Config: cfg, Env: env})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		src.Batch = h
-	} else if s.Mapper != "" { // empty keeps the source's own default
-		m, err := kibana.NewMapper(s.Mapper, s.MapperConfig) // validated at load
-		if err != nil {
-			return nil, fmt.Errorf("mapper %q: %v", s.Mapper, err)
-		}
-		src.Map = m
+		return nil, h, nil
 	}
-	return src, nil
+	if mapper == "" {
+		return nil, nil, nil
+	}
+	m, err := kibana.NewMapper(mapper, cfg) // validated at load
+	if err != nil {
+		return nil, nil, fmt.Errorf("mapper %q: %v", mapper, err)
+	}
+	return m, nil, nil
 }
 
 func (s kibanaSpec) describe() ServiceInfo {

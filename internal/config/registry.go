@@ -9,6 +9,7 @@ import "gopkg.in/yaml.v3"
 func sourceTypes() map[string]func(*yaml.Node) (sourceSpec, error) {
 	m := map[string]func(*yaml.Node) (sourceSpec, error){}
 	registerKibana(m)
+	registerLoki(m)
 	return m
 }
 
