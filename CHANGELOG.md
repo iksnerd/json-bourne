@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-19
+
 ### Added
 - A `loki` source type (RFC 0020, accepted; the feature freeze is lifted for this change only). It reads log lines from a Loki, or from a Loki data source behind a Grafana, with one read-only request, `GET <url>/loki/api/v1/query_range`. Keys: `url`, `token_env`, `tenant`, `datasource_uids`, `selector`, `contains`, `mapper`, `mapper_config`, `page_size`, `name`; ten new config keys, no raw LogQL. The token comes from the variable `token_env` names, never the file. A Grafana proxy `url` needs `datasource_uids` listing the UID it names, checked at load and again before every request. Paging is forward by timestamp; a full page that cannot move the cursor is an error. An entry's document identity is the SHA-256 of its stream labels, nanosecond timestamp and line. An empty window is `no_records`, except that a source with `contains` that returns a line without the filter is `ok` and alive (Loki gives no count, so no document total is shown). `empty_is_quiet` and a `newkey` `history` block are refused for it at load. A Grafana `Viewer` token is not read-only (RFC 0020): see `docs/config/loki.md`. New `internal/adapters/loki` with an archtest rule; `net/http` is allowed there.
 - Config-key golden (`internal/config/testdata/config-keys.golden`) gains the `loki` section. No change to the `jb` or `sdk` API surface, the store schema, the plugin wire or the MCP tools.
