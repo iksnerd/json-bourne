@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- `selector_regex` on a `loki` source (the maintainer's exception for the Loki source is extended to it): regex label matchers, `name: regex` pairs written as `name=~"regex"`, so a source can pick pods that differ by a name prefix and a restart hash (`pod: 'external-controller-.*'`) where equality breaks at every rollout. Same label-name rule and 512-character cap as `selector`; the regex is compiled as RE2 at load and a bad one is a load error; `selector` and `selector_regex` together hold at most 8 matchers; a label is in one of them, not both; `selector_regex` without a `selector` pair is refused, because a regex can match the empty value. The regex is quoted like every other value, so it cannot end the LogQL string (the query-builder fuzz target now covers it). The default source label includes the regex pairs (`loki:namespace=ingress-nginx,pod=~external-.*`), so two sources that differ in a regex do not share a label. One new config key; no change to the `jb` or `sdk` API surface, the store schema, the plugin wire or the MCP tools. Documented in `docs/config/loki.md`, which also says why `contains` cannot choose a controller: its name is not in the line.
+
 ## [0.13.1] - 2026-12-20
 
 ### Added
