@@ -1,0 +1,9 @@
+{
+ "time": "2026-12-01T10:00:00Z",
+ "fields": {
+  "method": "POST",
+  "path": "/v1/example/login",
+  "user_agent": "ExampleAgent/1.0",
+  "status": 401
+ }
+}

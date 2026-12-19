@@ -3,7 +3,7 @@
 Every source, mapper, detector, feed, sink and the store, with its limits. Options for each are in [CONFIG.md](CONFIG.md).
 
 - Source: `kibana`, which reads Elasticsearch through the Kibana search proxy (`POST /internal/search/es`) using an API key from the environment.
-- Built-in mappers: `default`, `nginx_ingress`, `keycloak` and `request_dump`; see [CONFIG.md](CONFIG.md).
+- Built-in mappers: `default`, `nginx_ingress`, `keycloak`, `request_dump`, `json_line` and `cri_unwrap`; see [CONFIG.md](CONFIG.md).
 - Mapper plugins: `mapper: plugin:<name>` runs an allowlisted executable as a child process to turn documents into events, so parsing for a product's log format lives outside the binary. Three configurable examples (`kvlines`, `regexlines`, `jsondoc`) are in `examples/plugins/`. There is no sandbox and the OS is not asked to deny the plugin the network; see [PLUGINS.md](PLUGINS.md) for the protocol, the limits and exactly what is and is not enforced.
 - Detector: `authspike`, which flags a key (for example a client address) whose share of failed requests rose against the preceding window, and also reports a key that keeps failing at a high share when there is no rise to see (tag suffix `:sustained`, one severity step lower).
 - Detector: `signup`, which flags a window whose account creations (the creating endpoint, never the form render) reach a minimum and a multiple of the preceding window's, and flags creations on a disposable-domain list you supply.

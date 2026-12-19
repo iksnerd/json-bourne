@@ -1,0 +1,4 @@
+{
+ "message": "{\"client_ip\": \"198.51.100.7\", \"request\": {\"method\": \"GET\", \"uri\": \"/a\", \"headers\": {\"x-api-key\": \"made-up-key\"}}, \"response\": {\"status\": 401}, \"extra\": {\"password\": \"made-up-pw\"}}",
+ "@timestamp": "2026-12-01T10:00:00Z"
+}

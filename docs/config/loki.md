@@ -15,7 +15,7 @@ This page covers the `loki` source: one Loki, or one Loki data source behind a G
 | `contains` | none | Up to 8 line filters, 1 to 256 characters each, no control characters; every one must appear in the line (AND). |
 | `tenant` | none | One tenant, sent as `X-Scope-OrgID`. The `a\|b` multi-tenant form is refused. |
 | `name` | `loki:<selector>` | As for `kibana`. The default is `loki:` and the selector as sorted `name=value` pairs, for example `loki:app=ingress-nginx,env=prod`. |
-| `mapper`, `mapper_config` | `default` | The same registry as `kibana`, plugin mappers included; see [Mappers](mappers.md). |
+| `mapper`, `mapper_config` | `default` | The same registry as `kibana`, plugin mappers included; see [Mappers](mappers.md). `cri_unwrap` and `json_line` read what the shipper wrote (a runtime prefix, a JSON envelope, JSON per line): see "On a Loki source" there. |
 | `page_size` | `1000` | `0` to `5000`. `0` takes the default. 5000 is Loki's default `max_entries_limit_per_query`; a server with a lower cap answers 400 and the source is `unavailable` until `page_size` is lowered. |
 
 ```yaml
