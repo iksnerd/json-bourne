@@ -64,7 +64,7 @@ func lokiRun(t *testing.T, sourceBody string, lines []string) ([]core.Event, cor
 func mustJSON(v any) []byte { b, _ := json.Marshal(v); return b }
 
 func kcMessage(typ string, rest string) string {
-	return `type="` + typ + `", realmId="r-1", realmName="payman", clientId="web-example", userId="u-1", ipAddress="203.0.113.9"` + rest
+	return `type="` + typ + `", realmId="r-1", realmName="example", clientId="web-example", userId="u-1", ipAddress="203.0.113.9"` + rest
 }
 
 // Family 1: Keycloak in Loki is `<time> stdout F {json envelope}`, and the envelope's
@@ -102,7 +102,7 @@ func TestLokiKeycloakThroughCRIUnwrapEqualsTheKibanaMapper(t *testing.T) {
 	f := evs[0].Fields
 	if f["event_type"] != "LOGIN_ERROR" || f["outcome"] != "error" || f["client_ip"] != "203.0.113.9" ||
 		f["client_id"] != "web-example" || f["user_id"] != "u-1" || f["email_domain"] != "example.test" ||
-		f["error"] != "invalid_user_credentials" || f["realm"] != "payman" {
+		f["error"] != "invalid_user_credentials" || f["realm"] != "example" {
 		t.Errorf("fields %#v", f)
 	}
 	if n := src.(core.ParseCounter).Unparsable(); n != 3 {
