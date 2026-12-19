@@ -30,6 +30,7 @@ type rule struct {
 var rules = []rule{
 	{pkg: "internal/core", stdlibOnly: true, why: "the domain depends on nothing"},
 	{pkg: "internal/adapters/kibana", forbid: []string{mod + "/internal/adapters/greynoise", mod + "/internal/adapters/webhook", mod + "/internal/adapters/duckdb", mod + "/internal/app", "github.com/spf13/cobra", "github.com/duckdb"}, why: "adapters depend on core only and never on each other"},
+	{pkg: "internal/adapters/loki", allow: []string{mod + "/internal/core"}, forbid: []string{mod + "/internal/", mod + "/jb", "github.com", "gopkg.in", "os"}, why: "the Loki adapter depends on core and the standard library only (the config layer hands it the token, the mapper and the allowlist), so it never reads the environment, a file or another adapter; net/http is allowed here and in the other remote adapters only"},
 	{pkg: "internal/logmap/keycloak", forbid: []string{mod + "/internal/adapters", mod + "/internal/app", mod + "/internal/config", mod + "/internal/casefile", "github.com/spf13", "github.com/duckdb", "gopkg.in/", "net/http", "net/url", "os", "io/ioutil", "log", "unsafe", "plugin", "runtime", "sync", "math/rand", "crypto/rand"}, forbidEq: []string{"net", "io/fs", "reflect"}, why: "a log mapper is a pure function of the document bytes (core and the standard library only; no file, network, process, clock source, randomness or shared state), so a separate-process mapper can be proven identical on the same corpus"},
 	{pkg: "internal/logmap/requestdump", forbid: []string{mod + "/internal/adapters", mod + "/internal/app", mod + "/internal/config", mod + "/internal/casefile", "github.com/spf13", "github.com/duckdb", "gopkg.in/", "net/http", "net/url", "os", "io/ioutil", "log", "unsafe", "plugin", "runtime", "sync", "math/rand", "crypto/rand"}, forbidEq: []string{"net", "io/fs", "reflect"}, why: "a log mapper is a pure function of the document bytes (core and the standard library only; no file, network, process, clock source, randomness or shared state), so a separate-process mapper can be proven identical on the same corpus"},
 	{pkg: "internal/adapters/duckdb", forbid: []string{mod + "/internal/adapters/greynoise", mod + "/internal/adapters/webhook", mod + "/internal/adapters/kibana", mod + "/internal/app", "github.com/spf13/cobra", "net/http"}, why: "adapters depend on core only; storage has no network"},
@@ -111,12 +112,13 @@ func TestDependencyRules(t *testing.T) {
 }
 
 // netHTTPAllowed are the only packages that may import net/http: the adapters that
-// call a remote API (kibana, greynoise, sansisc, rdap, bgp and crtsh, which ask a registry or a
+// call a remote API (kibana, loki, greynoise, sansisc, rdap, bgp and crtsh, which ask a registry or a
 // public data service and never the address or domain they are asked about, and the alert webhook),
 // and guardedhttp, the one client builder that rdap, bgp and crtsh share. Everything else (core, app, storage, detectors, config, the case
 // format) has no network.
 var netHTTPAllowed = map[string]bool{
 	mod + "/internal/adapters/kibana":    true,
+	mod + "/internal/adapters/loki":      true,
 	mod + "/internal/adapters/greynoise": true,
 	mod + "/internal/adapters/sansisc":   true,
 	mod + "/internal/adapters/webhook":   true,

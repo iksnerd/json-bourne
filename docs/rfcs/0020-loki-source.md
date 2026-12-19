@@ -1,6 +1,8 @@
 # RFC 0020: A Loki source, reachable through Grafana
-Status: draft
-Scope: how `jb` reads log lines from Loki, directly or through the data source proxy of a Grafana, as a source that obeys every rule the Kibana source obeys. Parked: nothing is built until the maintainer lifts the feature freeze.
+Status: implemented
+Scope: how `jb` reads log lines from Loki, directly or through the data source proxy of a Grafana, as a source that obeys every rule the Kibana source obeys. The maintainer lifted the feature freeze for this one change on 2026-12-19; every other command, port, file format and config key stays frozen. Unreleased.
+
+Accepted: 2026-12-19 by the maintainer
 
 ## Summary
 
@@ -34,7 +36,7 @@ A *stream* is one set of Loki labels and its entries. An *entry* is a nanosecond
 
 ### Config
 
-Nine keys, all new. This is not run; it is the proposed shape.
+Ten keys, all new (the nine below and `datasource_uids`, added at acceptance; see Changes).
 
 ```yaml
 sources:
@@ -46,6 +48,7 @@ sources:
     selector: {app: ingress-nginx, env: prod}
     contains: ["/login"]                # optional; every string must appear in the line (AND)
     mapper: nginx_ingress               # same registry as kibana; default "default"
+    datasource_uids: [abc123]           # Grafana proxy only: the UIDs this source may read; the UID in url must be listed
     mapper_config: {}                   # only with mapper: plugin:<name>, as for kibana
     page_size: 1000
 ```
@@ -57,6 +60,7 @@ sources:
 | `tenant` | string | Optional. One tenant. The `a\|b` multi-tenant form is not supported. |
 | `selector` | map | Required. 1 to 8 pairs. Names match `[a-zA-Z_][a-zA-Z0-9_]*`. Values are non-empty strings. Equality only. |
 | `contains` | list | Optional. At most 8 strings, each 1 to 256 characters, no control characters. |
+| `datasource_uids` | list | Required when `url` names a Grafana data source (`/api/datasources/proxy/uid/<uid>`), and it must list that UID; refused when `url` names none. 1 to 16 UIDs of `[A-Za-z0-9_-]{1,64}`. The adapter checks it again before every request. |
 | `page_size` | int | Optional. 1 to 5000. Default 1000. |
 | `name`, `mapper`, `mapper_config` | | As for `kibana`. |
 
@@ -125,7 +129,7 @@ The source sends only `GET` to the one path above, and a probe to the same path.
 
 ## Drawbacks
 
-- **Nine new config keys after the freeze.** Each is a contract. Pre-1.0 they can change, after 1.0 they cannot.
+- **Ten new config keys after the freeze.** Each is a contract. Pre-1.0 they can change, after 1.0 they cannot.
 - **A weaker identity.** Entries with equal labels, timestamp and line collapse into one. A burst of identical lines at one nanosecond counts once.
 - **Less than Kibana.** No total, no `history`, no `empty_is_quiet`. A quiet Loki window is `INCOMPLETE` where a quiet Kibana window can be clean.
 - **A second adapter to keep.** The Kibana source is 318 lines in `source.go` and 246 in `keycount.go`, the second of which this source skips. I expect a Loki source of the same order plus its tests. I have not measured it.
@@ -145,7 +149,7 @@ Read on 2026-11-09: the Loki HTTP API reference (`/loki/api/v1/query_range`) and
 
 ## Compatibility
 
-Additive. A config without `type: loki` is unchanged. An older `jb` that reads a `type: loki` source rejects it as an unknown source type, because sources are picked by `type:` and decoded strictly. Before 1.0 no backward compatibility is promised ([CONTRIBUTING.md](../../.github/CONTRIBUTING.md)). After 1.0 the nine keys would be part of the supported config surface ([RFC 0018](0018-stability-policy.md)). The goldens for config keys and the docs schema change with the code.
+Additive. A config without `type: loki` is unchanged. An older `jb` that reads a `type: loki` source rejects it as an unknown source type, because sources are picked by `type:` and decoded strictly. Before 1.0 no backward compatibility is promised ([CONTRIBUTING.md](../../.github/CONTRIBUTING.md)). After 1.0 the ten keys would be part of the supported config surface ([RFC 0018](0018-stability-policy.md)). The goldens for config keys and the docs schema change with the code.
 
 ## Security considerations
 
@@ -158,7 +162,7 @@ Additive. A config without `type: loki` is unchanged. An older `jb` that reads a
 
 ## Conformance
 
-All of these are proposed. None exists.
+Implemented, except where noted: the fuzz test covers the LogQL quoting (`FuzzBuildQueryNeverEscapesTheString`), the mapper corpus is not run through the Loki path, and the redirect case is covered by the status check, not a dedicated hop test.
 
 - A fake Loki server (`httptest`) drives the source: exact window bounds, a full page then a short page, a page whose entries all share one timestamp, two streams interleaved in time, a repeated boundary entry, zero entries with a live probe and with a dead probe, 401, 403, 429, 400, a 200 HTML page, a redirect, a non-`streams` result type.
 - A fuzz test on LogQL assembly: no input makes a label value or a filter string end the quoted string.
@@ -192,13 +196,11 @@ Before acceptance, repeat the run on the versions the maintainer runs.
 
 ## Reference implementations
 
-Shipped: none.
+Shipped (unreleased, 2026-12-19):
 
-Proposed:
-
-- `internal/adapters/loki/` (client, source, stats).
-- `internal/config/register_loki.go`, following `register_kibana.go`.
-- A section in [docs/WRITING-A-SOURCE.md](../WRITING-A-SOURCE.md) and the config docs under `docs/config/`.
+- `internal/adapters/loki/` (client, source, stats), with an archtest rule.
+- `internal/config/register_loki.go`, following `register_kibana.go`; the mapper build is shared (`buildMapper`).
+- [docs/config/loki.md](../config/loki.md).
 
 ## Open questions
 
@@ -206,14 +208,15 @@ Proposed:
 2. **The page size ceiling.** Answered: the cap is a server setting (`max_entries_limit_per_query`, 5000 by default), and a larger `limit` gets a `400` with a plain-text reason. The 5000 upper bound of `page_size` is Loki's default, so a server with a lower cap makes the source unavailable until `page_size` is lowered.
 3. **Order across streams.** Answered: a page is the earliest entries across streams, grouped by stream, so the cursor by greatest timestamp skips nothing. The source sorts each page.
 4. **Identical entries.** Answered: Loki returns them once, so the document key loses nothing.
-5. **In-tree source or a source protocol.** Add `loki` to `internal/adapters`, as `kibana` is, or define a source plugin protocol first and ship Loki as its first plugin. The second matches the extension argument of RFC 0002 and costs a protocol. Decides: the maintainer.
-6. **Token rights and other auth.** A `Viewer` token can write through the proxy (measured). Do per-data-source permissions close that, and which role is the minimum for reads? Grafana Cloud and some Loki setups use basic auth. Is `/api/ds/query` the better route for them? Decides: the maintainer.
-7. **Counting.** Could `history` and `empty_is_quiet` come from `count_over_time` in a later RFC? Decides: the maintainer, after this one is built.
-8. **Mapper input.** Do the shipped mappers read exactly `@timestamp` and `message`, and does `nginx_ingress` accept a bare line there? Settled by reading `internal/adapters/kibana/mappers.go` and running the corpus, before acceptance.
-9. **The name.** `loki` or `grafana`. This RFC proposes `loki`. Decides: the maintainer.
-10. **The freeze.** Nine config keys need the feature freeze lifted for this one change. Decides: the maintainer.
+5. **In-tree source or a source protocol.** Add `loki` to `internal/adapters`, as `kibana` is, or define a source plugin protocol first and ship Loki as its first plugin. The second matches the extension argument of RFC 0002 and costs a protocol. Decided 2026-12-19: in-tree, `internal/adapters/loki`.
+6. **Token rights and other auth.** A `Viewer` token can write through the proxy (measured). Do per-data-source permissions close that, and which role is the minimum for reads? Grafana Cloud and some Loki setups use basic auth. Is `/api/ds/query` the better route for them? Decided 2026-12-19: the data source proxy route only; a token is a bearer token read from the variable `token_env` names (jb has no Keychain path); `datasource_uids` limits which data source a case may name; the read-only warning is the first screen of `docs/config/loki.md`. Per-data-source permissions and other auth stay untested.
+7. **Counting.** Could `history` and `empty_is_quiet` come from `count_over_time` in a later RFC? Still open, for a later RFC; `empty_is_quiet` and `history` are refused for Loki.
+8. **Mapper input.** Do the shipped mappers read exactly `@timestamp` and `message`, and does `nginx_ingress` accept a bare line there? Settled 2026-12-19 by reading `internal/adapters/kibana/mappers.go`: the default and `nginx_ingress` mappers read `@timestamp` and `message`, and `TestLokiEndToEndThroughConfig` runs `nginx_ingress` over a Loki-shaped document. The shared mapper corpus is not run through the Loki path.
+9. **The name.** `loki` or `grafana`. Decided 2026-12-19: `loki`.
+10. **The freeze.** Ten config keys need the feature freeze lifted for this one change. Decided 2026-12-19: lifted for the Loki source only.
 
 ## Changes
 
 - 2026-11-09: first draft. Not accepted.
 - 2026-11-09: Open questions 1 to 4 answered by a local run; paging, identity, error and security text changed to match. A `Viewer` token wrote through the proxy.
+- 2026-12-19: accepted by the maintainer and implemented. The freeze is lifted for this change only. Decisions: type name `loki`; in-tree adapter; token from the variable `token_env` names; a tenth key, `datasource_uids`, checked at load against the UID in `url`; forward paging, the liveness probe, and the refusal of `empty_is_quiet` and `history` stay as written. Details fixed in the build: a liveness probe that finds a line ends the fetch `ok` with no events (as for Kibana) and reports `IndexTotal` 0, meaning not counted, and the hunt note then says so; there is no retry; the source is not searchable (`jb hunt --search` refuses it); a plugin mapper works; an entry outside the requested window is an error; the default label is `loki:` and the selector as sorted `name=value` pairs.

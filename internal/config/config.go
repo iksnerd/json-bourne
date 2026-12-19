@@ -676,6 +676,11 @@ func (f *File) checkHistorySources() error {
 	return nil
 }
 
+// mapperDeclarer is implemented by a source spec that names a built-in mapper and its config.
+type mapperDeclarer interface {
+	mapperDeclared() (string, map[string]any)
+}
+
 // fieldReader is implemented by a detector spec whose whole job is one event field. A
 // detector that flags a field nothing fills never fires, and a quiet answer would read
 // as "nobody sent it": the silent failure this check closes.
@@ -691,16 +696,17 @@ func (f *File) checkFieldsAreEmitted() error {
 			continue
 		}
 		for _, si := range f.readsSources(d) {
-			ks, ok := f.Sources[si].spec.(kibanaSpec)
+			ms, ok := f.Sources[si].spec.(mapperDeclarer)
 			if !ok {
 				continue
 			}
-			emits := kibana.MapperFields(ks.Mapper, ks.MapperConfig)
+			mapperName, mapperCfg := ms.mapperDeclared()
+			emits := kibana.MapperFields(mapperName, mapperCfg)
 			if emits == nil || slices.Contains(emits, r.readsField()) {
 				continue
 			}
 			return fmt.Errorf("detectors[%d] (%s): field %q is never emitted by the %s mapper of source %q (sources[%d]); it emits %s. Add it to header_fields, or this detector would stay quiet whatever the log holds",
-				di, d.Type, r.readsField(), ks.Mapper, ks.label(), si, strings.Join(emits, ", "))
+				di, d.Type, r.readsField(), mapperName, f.Sources[si].spec.describe().Name, si, strings.Join(emits, ", "))
 		}
 	}
 	return nil

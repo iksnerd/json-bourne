@@ -26,7 +26,7 @@ func SourceOverlaps(ctx context.Context, r core.SourceOverlapReader, w core.Wind
 // `--config FILE`), already quoted for a shell. It returns "" when there is nothing to
 // say.
 //
-// The suggested direction relabels the default label (kibana:<index>), which a config
+// The suggested direction relabels the default label (kibana:<index> or loki:<selector>), which a config
 // that names its source no longer produces, into the other one. When neither or both
 // look like defaults the first label is renamed into the second, and the warning says
 // to swap them if that is backwards. The command is a dry run until --apply is added.
@@ -41,7 +41,7 @@ func SourceOverlapWarning(ov []core.SourceOverlap, scope string) string {
 	for _, o := range ov {
 		oldL, newL := o.A, o.B
 		ambiguous := false
-		switch aDef, bDef := strings.HasPrefix(o.A, "kibana:"), strings.HasPrefix(o.B, "kibana:"); {
+		switch aDef, bDef := isDefaultLabel(o.A), isDefaultLabel(o.B); {
 		case bDef && !aDef:
 			oldL, newL = o.B, o.A
 		case aDef && !bDef:
@@ -109,4 +109,10 @@ func RenameScope(caseDir, cfgPath string) string {
 		parts = append(parts, "--config "+ShellQuote(cfgPath))
 	}
 	return strings.Join(parts, " ")
+}
+
+// isDefaultLabel reports whether a label has the shape a source reports when its config
+// gives no name: kibana:<index> or loki:<selector>.
+func isDefaultLabel(l string) bool {
+	return strings.HasPrefix(l, "kibana:") || strings.HasPrefix(l, "loki:")
 }

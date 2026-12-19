@@ -17,7 +17,7 @@ var updateKeySet = flag.Bool("update-config-keys", false, "rewrite testdata/conf
 // registries are checked against these names, so a new type fails the test until it is
 // listed here and the golden is regenerated.
 var specTypes = map[string]map[string]reflect.Type{
-	"source": {"kibana": reflect.TypeOf(kibanaSpec{})},
+	"source": {"kibana": reflect.TypeOf(kibanaSpec{}), "loki": reflect.TypeOf(lokiSpec{})},
 	"detector": {
 		"authspike":   reflect.TypeOf(authspikeSpec{}),
 		"behaviour":   reflect.TypeOf(behaviourSpec{}),

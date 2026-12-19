@@ -1,0 +1,575 @@
+package loki
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/iksnerd/json-bourne/internal/core"
+)
+
+const secretToken = "tok-s3cr3t-value-0123456789"
+
+// fakeEntry is one entry of the fake Loki's data.
+type fakeEntry struct {
+	labels map[string]string
+	ts     int64
+	line   string
+}
+
+// fakeLoki mimics query_range as measured in RFC 0020: start inclusive, end exclusive,
+// the earliest `limit` entries across all matching streams, returned grouped by stream.
+type fakeLoki struct {
+	t       *testing.T
+	entries []fakeEntry
+	// hook, when set, answers instead of the data (a failure to simulate).
+	hook func(w http.ResponseWriter, r *http.Request) bool
+
+	mu       sync.Mutex
+	requests []*http.Request
+	queries  []string
+}
+
+func (f *fakeLoki) serve() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.requests = append(f.requests, r.Clone(context.Background()))
+		f.queries = append(f.queries, r.URL.Query().Get("query"))
+		f.mu.Unlock()
+		if f.hook != nil && f.hook(w, r) {
+			return
+		}
+		q := r.URL.Query()
+		start, _ := strconv.ParseInt(q.Get("start"), 10, 64)
+		end, _ := strconv.ParseInt(q.Get("end"), 10, 64)
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		contains := ""
+		if i := strings.Index(q.Get("query"), "|= \""); i >= 0 {
+			contains = strings.Trim(q.Get("query")[i+4:], `"`)
+		}
+		var in []fakeEntry
+		for _, e := range f.entries {
+			if e.ts >= start && e.ts < end && strings.Contains(e.line, contains) {
+				in = append(in, e)
+			}
+		}
+		sort.SliceStable(in, func(i, j int) bool { return in[i].ts < in[j].ts })
+		if len(in) > limit {
+			in = in[:limit]
+		}
+		// Group by stream, as Loki does, so the flattened page is not in time order.
+		groups := map[string][]fakeEntry{}
+		var order []string
+		for _, e := range in {
+			k := fmt.Sprint(e.labels)
+			if _, ok := groups[k]; !ok {
+				order = append(order, k)
+			}
+			groups[k] = append(groups[k], e)
+		}
+		var result []any
+		for _, k := range order {
+			var vals [][]string
+			for _, e := range groups[k] {
+				vals = append(vals, []string{strconv.FormatInt(e.ts, 10), e.line})
+			}
+			result = append(result, map[string]any{"stream": groups[k][0].labels, "values": vals})
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}})
+	}))
+}
+
+var t0 = time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+
+func win(from, to time.Time) core.Window { return core.Window{From: from, To: to} }
+
+func newSource(url string, mod func(*Source)) *Source {
+	s := &Source{
+		Client:   New(url, secretToken, "", nil),
+		Selector: map[string]string{"app": "ingress"},
+		PageSize: 100,
+	}
+	if mod != nil {
+		mod(s)
+	}
+	return s
+}
+
+func drain(s *Source, w core.Window) ([]core.Event, error) {
+	var evs []core.Event
+	for ev, err := range s.Fetch(context.Background(), w) {
+		if err != nil {
+			return evs, err
+		}
+		evs = append(evs, ev)
+	}
+	return evs, nil
+}
+
+func twoStreams(n int) []fakeEntry {
+	var out []fakeEntry
+	for i := 0; i < n; i++ {
+		lb := map[string]string{"app": "ingress", "pod": "a"}
+		if i%2 == 1 {
+			lb = map[string]string{"app": "ingress", "pod": "b"}
+		}
+		out = append(out, fakeEntry{lb, t0.Add(time.Duration(i) * time.Second).UnixNano(), "line " + strconv.Itoa(i)})
+	}
+	return out
+}
+
+// Read-only: every request is a GET to the one route, with the query in the URL and no body.
+func TestOnlyGetToQueryRange(t *testing.T) {
+	f := &fakeLoki{t: t, entries: twoStreams(250)}
+	srv := f.serve()
+	defer srv.Close()
+	s := newSource(srv.URL+"/api/datasources/proxy/uid/abc", func(s *Source) {
+		s.Client = New(srv.URL+"/api/datasources/proxy/uid/abc", secretToken, "team-a", []string{"abc"})
+	})
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 250 {
+		t.Fatalf("got %d events, err %v", len(evs), err)
+	}
+	if len(f.requests) < 3 {
+		t.Fatalf("only %d requests: paging did not run", len(f.requests))
+	}
+	for _, r := range f.requests {
+		if r.Method != http.MethodGet {
+			t.Errorf("method %s", r.Method)
+		}
+		if r.URL.Path != "/api/datasources/proxy/uid/abc/loki/api/v1/query_range" {
+			t.Errorf("path %s", r.URL.Path)
+		}
+		if r.ContentLength > 0 {
+			t.Errorf("request has a body")
+		}
+		if r.Header.Get("Authorization") != "Bearer "+secretToken || r.Header.Get("X-Scope-OrgID") != "team-a" {
+			t.Errorf("headers: %v", r.Header)
+		}
+		if r.URL.Query().Get("direction") != "forward" {
+			t.Errorf("direction %q", r.URL.Query().Get("direction"))
+		}
+	}
+}
+
+func TestWindowIsHalfOpenAndEveryEntryComesOnce(t *testing.T) {
+	f := &fakeLoki{t: t, entries: twoStreams(250)}
+	srv := f.serve()
+	defer srv.Close()
+	// [t0+10s, t0+20s) holds the entries 10..19: the start is in, the end is out.
+	evs, err := drain(newSource(srv.URL, nil), win(t0.Add(10*time.Second), t0.Add(20*time.Second)))
+	if err != nil || len(evs) != 10 {
+		t.Fatalf("got %d events, err %v", len(evs), err)
+	}
+	// Across pages: all 250 once, none twice, keys unique.
+	evs, err = drain(newSource(srv.URL, nil), win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 250 {
+		t.Fatalf("got %d events, err %v", len(evs), err)
+	}
+	keys := map[string]bool{}
+	for _, e := range evs {
+		if keys[e.DocKey] {
+			t.Fatalf("document %s yielded twice", e.DocKey)
+		}
+		keys[e.DocKey] = true
+		if e.Source != "loki:app=ingress" || !strings.HasPrefix(e.DocKey, "loki:") {
+			t.Fatalf("event %+v", e)
+		}
+	}
+}
+
+// A page that ends in a timestamp shared by entries that did not fit is not lost: the next
+// request starts at that timestamp, inclusive.
+func TestTieAcrossPageBoundaryIsNeitherLostNorDoubled(t *testing.T) {
+	var es []fakeEntry
+	for i := 0; i < 30; i++ {
+		// 3 entries per second, so a page of 10 ends inside a second.
+		es = append(es, fakeEntry{map[string]string{"app": "ingress", "pod": strconv.Itoa(i % 3)}, t0.Add(time.Duration(i/3) * time.Second).UnixNano(), "l" + strconv.Itoa(i)})
+	}
+	f := &fakeLoki{t: t, entries: es}
+	srv := f.serve()
+	defer srv.Close()
+	evs, err := drain(newSource(srv.URL, func(s *Source) { s.PageSize = 10 }), win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 30 {
+		t.Fatalf("got %d events, err %v", len(evs), err)
+	}
+}
+
+// A full page whose entries share the cursor timestamp cannot advance: an error, never a skip or a loop.
+func TestNoProgressPageFails(t *testing.T) {
+	var es []fakeEntry
+	for i := 0; i < 20; i++ {
+		es = append(es, fakeEntry{map[string]string{"app": "ingress", "pod": strconv.Itoa(i)}, t0.UnixNano(), "same"})
+	}
+	f := &fakeLoki{t: t, entries: es}
+	srv := f.serve()
+	defer srv.Close()
+	s := newSource(srv.URL, func(s *Source) { s.PageSize = 10 })
+	_, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if err == nil || !strings.Contains(err.Error(), "cannot page past") {
+		t.Fatalf("err = %v", err)
+	}
+	if n := len(f.requests); n != 1 {
+		t.Fatalf("%d requests: the fetch looped", n)
+	}
+	// A page_size that holds them all works.
+	evs, err := drain(newSource(srv.URL, func(s *Source) { s.PageSize = 100 }), win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 20 {
+		t.Fatalf("got %d events, err %v", len(evs), err)
+	}
+}
+
+func TestEmptyWindowIsNoRecordsNotSuccess(t *testing.T) {
+	f := &fakeLoki{t: t}
+	srv := f.serve()
+	defer srv.Close()
+	s := newSource(srv.URL, nil)
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) || len(evs) != 0 {
+		t.Fatalf("err = %v, events %d", err, len(evs))
+	}
+	if len(f.requests) != 1 {
+		t.Fatalf("an unfiltered empty window sent %d requests", len(f.requests))
+	}
+}
+
+func TestFilteredEmptyWindowProbesTheSelector(t *testing.T) {
+	// Alive: the selector has lines, the filter matches none.
+	f := &fakeLoki{t: t, entries: twoStreams(5)}
+	srv := f.serve()
+	s := newSource(srv.URL, func(s *Source) { s.Contains = []string{"/login"} })
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	srv.Close()
+	if err != nil || len(evs) != 0 || !s.Liveness().Probed {
+		t.Fatalf("err %v events %d liveness %+v", err, len(evs), s.Liveness())
+	}
+	if last := f.queries[len(f.queries)-1]; strings.Contains(last, "|=") {
+		t.Fatalf("the probe kept the filter: %s", last)
+	}
+	if got := f.requests[len(f.requests)-1].URL.Query().Get("limit"); got != "1" {
+		t.Fatalf("probe limit %q", got)
+	}
+	// Dead: nothing at all in the window is no_records.
+	f2 := &fakeLoki{t: t}
+	srv2 := f2.serve()
+	defer srv2.Close()
+	s2 := newSource(srv2.URL, func(s *Source) { s.Contains = []string{"/login"} })
+	_, err = drain(s2, win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) || s2.Liveness().Probed {
+		t.Fatalf("err %v liveness %+v", err, s2.Liveness())
+	}
+	// A failing probe is an error, never a quiet answer.
+	f3 := &fakeLoki{t: t, entries: twoStreams(5)}
+	f3.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if !strings.Contains(r.URL.Query().Get("query"), "|=") {
+			w.WriteHeader(500)
+			return true
+		}
+		return false
+	}
+	srv3 := f3.serve()
+	defer srv3.Close()
+	_, err = drain(newSource(srv3.URL, func(s *Source) { s.Contains = []string{"/login"} }), win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, core.ErrNoRecords) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Every failure is an error that wraps ErrSourceUnavailable; none reads as an empty window.
+func TestFailureIsNeverAnEmptyResult(t *testing.T) {
+	json200 := func(w http.ResponseWriter, body string) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, body)
+	}
+	cases := map[string]func(w http.ResponseWriter, r *http.Request){
+		"401": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) },
+		"403": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(403) },
+		"429": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(429) },
+		"400": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(400); fmt.Fprint(w, "limit > max_entries") },
+		"500": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) },
+		"html 200": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, "<html>login</html>")
+		},
+		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/login", http.StatusFound) },
+		"not json": func(w http.ResponseWriter, r *http.Request) { json200(w, "not json") },
+		"matrix": func(w http.ResponseWriter, r *http.Request) {
+			json200(w, `{"status":"success","data":{"resultType":"matrix","result":[]}}`)
+		},
+		"status error": func(w http.ResponseWriter, r *http.Request) {
+			json200(w, `{"status":"error","data":{"resultType":"streams","result":[]}}`)
+		},
+		"bad timestamp": func(w http.ResponseWriter, r *http.Request) {
+			json200(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{},"values":[["x","l"]]}]}}`)
+		},
+		"short entry": func(w http.ResponseWriter, r *http.Request) {
+			json200(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{},"values":[["1"]]}]}}`)
+		},
+		"outside window": func(w http.ResponseWriter, r *http.Request) {
+			json200(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{},"values":[["1","l"]]}]}}`)
+		},
+		"empty body": func(w http.ResponseWriter, r *http.Request) { w.Header().Set("Content-Type", "application/json") },
+		"reflected token": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(500)
+			fmt.Fprint(w, r.Header.Get("Authorization"))
+		},
+	}
+	for name, h := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := &fakeLoki{t: t, hook: func(w http.ResponseWriter, r *http.Request) bool { h(w, r); return true }}
+			srv := f.serve()
+			defer srv.Close()
+			evs, err := drain(newSource(srv.URL, nil), win(t0, t0.Add(time.Hour)))
+			if len(evs) != 0 {
+				t.Fatalf("events from a failure: %d", len(evs))
+			}
+			if !errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, core.ErrNoRecords) {
+				t.Fatalf("err = %v", err)
+			}
+			for _, leak := range []string{secretToken, "<html>", "max_entries"} {
+				if strings.Contains(err.Error(), leak) {
+					t.Fatalf("error leaks %q: %v", leak, err)
+				}
+			}
+		})
+	}
+}
+
+func TestConnectionFailureIsUnavailable(t *testing.T) {
+	f := &fakeLoki{t: t}
+	srv := f.serve()
+	url := srv.URL
+	srv.Close()
+	_, err := drain(newSource(url, nil), win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrSourceUnavailable) || strings.Contains(err.Error(), secretToken) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTokenNeverPrinted(t *testing.T) {
+	c := New("https://loki.example.com", secretToken, "t", nil)
+	s := &Source{Client: c, Selector: map[string]string{"a": "b"}}
+	for _, f := range []string{"%v", "%+v", "%#v", "%s"} {
+		for _, v := range []any{c, s, *c} {
+			if out := fmt.Sprintf(f, v); strings.Contains(out, secretToken) {
+				t.Fatalf("format %s of %T leaked the token: %s", f, v, out)
+			}
+		}
+	}
+}
+
+// Scope stop: a url that names a data source outside the allowlist sends nothing at all.
+func TestDatasourceOutsideAllowlistSendsNothing(t *testing.T) {
+	f := &fakeLoki{t: t, entries: twoStreams(3)}
+	srv := f.serve()
+	defer srv.Close()
+	for name, tc := range map[string]struct {
+		path  string
+		allow []string
+	}{
+		"other uid":          {"/api/datasources/proxy/uid/prod", []string{"dev"}},
+		"empty list":         {"/api/datasources/proxy/uid/dev", nil},
+		"list but no uid":    {"", []string{"dev"}},
+		"two uids":           {"/api/datasources/proxy/uid/dev/api/datasources/proxy/uid/prod", []string{"dev"}},
+		"escaped separator":  {"/api/datasources/proxy/uid/dev%2f..%2fprod", []string{"dev"}},
+		"dotdot":             {"/api/datasources/proxy/uid/dev/../../uid/prod", []string{"dev"}},
+		"id route not uid":   {"/api/datasources/proxy/3", []string{"dev"}},
+		"uid with bad chars": {"/api/datasources/proxy/uid/dev;x", []string{"dev"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSource(srv.URL, func(s *Source) { s.Client = New(srv.URL+tc.path, secretToken, "", tc.allow) })
+			evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+			if len(evs) != 0 || !errors.Is(err, core.ErrSourceUnavailable) {
+				t.Fatalf("events %d err %v", len(evs), err)
+			}
+		})
+	}
+	if n := len(f.requests); n != 0 {
+		t.Fatalf("%d requests reached the server", n)
+	}
+	// The allowed one goes through.
+	s := newSource(srv.URL, func(s *Source) {
+		s.Client = New(srv.URL+"/api/datasources/proxy/uid/dev", secretToken, "", []string{"dev"})
+	})
+	if evs, err := drain(s, win(t0, t0.Add(time.Hour))); err != nil || len(evs) != 3 {
+		t.Fatalf("allowed uid: %d events, err %v", len(evs), err)
+	}
+}
+
+func TestCleartextToNonLoopbackIsRefusedBeforeAnyRequest(t *testing.T) {
+	for _, u := range []string{"http://loki.example.com", "http://10.0.0.5:3100", "https://user:pw@loki.example.com", "ftp://x"} {
+		c := New(u, secretToken, "", nil)
+		_, err := c.queryRange(context.Background(), "{a=\"b\"}", 0, 1, 1)
+		if !errors.Is(err, core.ErrSourceUnavailable) {
+			t.Fatalf("%s: err = %v", u, err)
+		}
+		if strings.Contains(err.Error(), secretToken) || strings.Contains(err.Error(), "pw@") {
+			t.Fatalf("%s: error leaks a credential: %v", u, err)
+		}
+	}
+}
+
+// Identity: stable on a re-read, and two identical lines at different nanoseconds differ.
+func TestDocumentIdentity(t *testing.T) {
+	lb := map[string]string{"app": "ingress", "pod": "a"}
+	base := DocKey(lb, 1000, "GET /")
+	if base != DocKey(map[string]string{"pod": "a", "app": "ingress"}, 1000, "GET /") {
+		t.Fatal("label order changed the key")
+	}
+	for name, other := range map[string]string{
+		"ns +1":       DocKey(lb, 1001, "GET /"),
+		"line":        DocKey(lb, 1000, "GET /x"),
+		"label value": DocKey(map[string]string{"app": "ingress", "pod": "b"}, 1000, "GET /"),
+		"label name":  DocKey(map[string]string{"app": "ingress", "pdo": "a"}, 1000, "GET /"),
+		"framing":     DocKey(map[string]string{"app": "ingress", "pod": "a", "x": ""}, 1000, "GET /"),
+		"shifted":     DocKey(map[string]string{"app": "ingress", "pod": "a"}, 100, "0GET /"),
+	} {
+		if other == base {
+			t.Errorf("%s did not change the key", name)
+		}
+	}
+	f := &fakeLoki{t: t, entries: []fakeEntry{
+		{lb, 5000, "same line"}, {lb, 5001, "same line"}, {lb, 5001, "same line"}, // the last two are one document
+	}}
+	srv := f.serve()
+	defer srv.Close()
+	w := win(time.Unix(0, 0), time.Unix(1, 0))
+	first, err := drain(newSource(srv.URL, nil), w)
+	if err != nil || len(first) != 2 {
+		t.Fatalf("got %d events, err %v", len(first), err)
+	}
+	if first[0].DocKey == first[1].DocKey {
+		t.Fatal("identical lines at different ns share a key")
+	}
+	again, _ := drain(newSource(srv.URL, nil), w)
+	if len(again) != 2 || again[0].DocKey != first[0].DocKey || again[1].DocKey != first[1].DocKey {
+		t.Fatal("a re-read changed the identity")
+	}
+}
+
+func TestMapperUnparsableIsCountedAndMapperErrorStops(t *testing.T) {
+	f := &fakeLoki{t: t, entries: twoStreams(10)}
+	srv := f.serve()
+	defer srv.Close()
+	odd := func(doc map[string]any) (core.Event, error) {
+		if strings.HasSuffix(doc["message"].(string), "3") {
+			return core.Event{}, fmt.Errorf("%w: odd", ErrUnparsable)
+		}
+		return DefaultMap(doc)
+	}
+	s := newSource(srv.URL, func(s *Source) { s.Map = odd })
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 9 || s.Unparsable() != 1 || s.Stats().Fetched != 9 {
+		t.Fatalf("events %d err %v stats %+v", len(evs), err, s.Stats())
+	}
+	allBad := func(map[string]any) (core.Event, error) { return core.Event{}, ErrUnparsable }
+	_, err = drain(newSource(srv.URL, func(s *Source) { s.Map = allBad }), win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) {
+		t.Fatalf("err = %v", err)
+	}
+	hard := func(map[string]any) (core.Event, error) { return core.Event{}, errors.New("boom") }
+	_, err = drain(newSource(srv.URL, func(s *Source) { s.Map = hard }), win(t0, t0.Add(time.Hour)))
+	if err == nil || errors.Is(err, core.ErrNoRecords) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestRawDocumentCarriesLabelsAndLine(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{{map[string]string{"app": "ingress", "env": "dev"}, t0.UnixNano() + 7, "hello"}}}
+	srv := f.serve()
+	defer srv.Close()
+	evs, err := drain(newSource(srv.URL, nil), win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 1 {
+		t.Fatalf("%v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(evs[0].Raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["message"] != "hello" || doc["label.env"] != "dev" || doc["@timestamp"] != "2026-11-01T10:00:00.000000007Z" {
+		t.Fatalf("raw = %s", evs[0].Raw)
+	}
+	if !evs[0].Time.Equal(t0.Add(7)) {
+		t.Fatalf("time = %v", evs[0].Time)
+	}
+}
+
+func TestCancelledContextStops(t *testing.T) {
+	f := &fakeLoki{t: t, entries: twoStreams(5)}
+	srv := f.serve()
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var got error
+	for _, err := range newSource(srv.URL, nil).Fetch(ctx, win(t0, t0.Add(time.Hour))) {
+		got = err
+	}
+	if !errors.Is(got, context.Canceled) {
+		t.Fatalf("err = %v", got)
+	}
+}
+
+func TestBuildQueryQuotesValues(t *testing.T) {
+	got := BuildQuery(map[string]string{"b": `x"y\z`, "a": "1"}, []string{`/login" or {x="y"}`})
+	want := `{a="1",b="x\"y\\z"} |= "/login\" or {x=\"y\"}"`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func FuzzBuildQueryNeverEscapesTheString(f *testing.F) {
+	for _, s := range []string{"", `"`, `\`, `\"`, "a\nb", `" } |= "x`, "\x00"} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, v string) {
+		q := quote(v)
+		// Walk the quoted text: the string must end exactly at the last byte.
+		inEsc, end := false, -1
+		for i := 1; i < len(q); i++ {
+			switch {
+			case inEsc:
+				inEsc = false
+			case q[i] == '\\':
+				inEsc = true
+			case q[i] == '"':
+				end = i
+			}
+			if end >= 0 {
+				break
+			}
+		}
+		if q[0] != '"' || end != len(q)-1 {
+			t.Fatalf("quote(%q) = %s ends the string early", v, q)
+		}
+	})
+}
+
+func TestDatasourceUID(t *testing.T) {
+	uid, ok, err := DatasourceUID("https://g.example.com/api/datasources/proxy/uid/abc-1_x")
+	if uid != "abc-1_x" || !ok || err != nil {
+		t.Fatalf("%q %v %v", uid, ok, err)
+	}
+	if _, ok, err := DatasourceUID("https://loki.example.com"); ok || err != nil {
+		t.Fatalf("a Loki root: %v %v", ok, err)
+	}
+	for _, bad := range []string{
+		"https://g/api/datasources/proxy/uid/",
+		"https://g/api/datasources/proxy/uid/a%2fb",
+		"https://g/api/datasources/proxy/uid/a/../b",
+		"https://g/api/datasources/proxy/3",
+	} {
+		if _, _, err := DatasourceUID(bad); err == nil {
+			t.Errorf("%s accepted", bad)
+		}
+	}
+}

@@ -13,7 +13,7 @@ import (
 // variable, never a webhook URL.
 type ServiceInfo struct {
 	Kind    string   // source, feed, alert or estate
-	Type    string   // kibana, greynoise, sans-isc, dnsbl, webhook, bgp, crt.sh, dns
+	Type    string   // kibana, loki, greynoise, sans-isc, dnsbl, webhook, bgp, crt.sh, dns
 	Name    string   // what the service is called in output (a feed's source column, an estate service)
 	Enabled bool     // false: listed or available, but switched off; nothing is sent
 	EnvVars []string // names of the environment variables the config requires

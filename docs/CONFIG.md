@@ -14,6 +14,7 @@ Credentials come from the environment. The file holds the name of a variable, ne
 |---|---|
 | [Top level and choosing a config](config/top-level.md) | The top-level keys, `commands`, and the feeds-only intel config. |
 | [Sources](config/sources.md) | The `kibana` source: keys, `filter`, two sources on one index, `--search`, past windows. |
+| [Loki source](config/loki.md) | The `loki` source: a Loki, or a Grafana data source proxy; paging, identity and what an empty window means. |
 | [Mappers](config/mappers.md) | `default`, `keycloak`, `nginx_ingress`, `request_dump` and plugin mappers. |
 | [Switching off](config/switching-off.md) | The `enabled` switch on sources and detectors. |
 | [Detector scoping](config/detector-scoping.md) | `sources`, `empty_is_quiet` and two worked examples. |

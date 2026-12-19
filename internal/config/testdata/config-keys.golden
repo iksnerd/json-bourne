@@ -49,6 +49,17 @@ page_size	int
 search_field	string
 time_field	string
 url	string
+## source type: loki
+contains	[]string
+datasource_uids	[]string
+mapper	string
+mapper_config	map[string]interface {}
+name	string
+page_size	int
+selector	map[string]string
+tenant	string
+token_env	string
+url	string
 ## detector type: authspike
 disable_sustained	bool
 empty_is_quiet	bool
