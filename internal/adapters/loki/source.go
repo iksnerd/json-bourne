@@ -48,13 +48,17 @@ type Stats struct {
 // Source streams the entries of one selector for a window, paging forward by timestamp.
 type Source struct {
 	Client *Client
-	// Label names the source in events, run ids and output. Empty means DefaultLabel(Selector).
+	// Label names the source in events, run ids and output. Empty means DefaultLabel(Selector, SelectorRegex).
 	Label    string
 	Selector map[string]string
-	Contains []string
-	Map      Mapper           // defaults to DefaultMap
-	Batch    core.BatchMapper // when set, replaces Map (an out-of-process plugin mapper)
-	PageSize int              // defaults to DefaultPageSize
+	// SelectorRegex are label matchers written name=~"re" beside the equality ones. Loki
+	// anchors a regex to the whole label value. The config guarantees Selector holds at least
+	// one equality matcher, so these can only narrow a stream set, never widen it.
+	SelectorRegex map[string]string
+	Contains      []string
+	Map           Mapper           // defaults to DefaultMap
+	Batch         core.BatchMapper // when set, replaces Map (an out-of-process plugin mapper)
+	PageSize      int              // defaults to DefaultPageSize
 
 	mu    sync.Mutex
 	stats Stats
@@ -67,16 +71,20 @@ var (
 	_ core.LivenessReporter = (*Source)(nil)
 )
 
-// DefaultLabel is "loki:" and the selector as sorted name=value pairs.
-func DefaultLabel(sel map[string]string) string {
-	return "loki:" + selectorText(sel)
+// DefaultLabel is "loki:" and the selector as sorted name=value pairs, then the regex
+// matchers as sorted name=~regex pairs, so two sources that differ only in a regex have
+// different labels.
+func DefaultLabel(sel, selRe map[string]string) string {
+	return "loki:" + selectorText(sel, selRe)
 }
 
-func selectorText(sel map[string]string) string {
-	names := sortedNames(sel)
-	parts := make([]string, len(names))
-	for i, n := range names {
-		parts[i] = n + "=" + sel[n]
+func selectorText(sel, selRe map[string]string) string {
+	var parts []string
+	for _, n := range sortedNames(sel) {
+		parts = append(parts, n+"="+sel[n])
+	}
+	for _, n := range sortedNames(selRe) {
+		parts = append(parts, n+"=~"+selRe[n])
 	}
 	return strings.Join(parts, ",")
 }
@@ -95,7 +103,7 @@ func (s *Source) Name() string {
 	if s.Label != "" {
 		return s.Label
 	}
-	return DefaultLabel(s.Selector)
+	return DefaultLabel(s.Selector, s.SelectorRegex)
 }
 
 // DocScope is the endpoint this source reads, so Hunt counts an entry once when two
@@ -151,16 +159,26 @@ func quote(v string) string {
 	return b.String()
 }
 
-// BuildQuery writes the LogQL of a selector and its line filters: {a="b",c="d"} |= "x".
-// Label names must be valid (the config checks them); values and filter text are quoted.
-func BuildQuery(sel map[string]string, contains []string) string {
+// BuildQuery writes the LogQL of a selector and its line filters: {a="b",c=~"d.*"} |= "x".
+// The equality matchers come first, then the regex ones, each by sorted name. Label names
+// must be valid (the config checks them); values, regexes and filter text are quoted, so
+// none can end its string.
+func BuildQuery(sel, selRe map[string]string, contains []string) string {
 	var b strings.Builder
 	b.WriteByte('{')
-	for i, n := range sortedNames(sel) {
-		if i > 0 {
+	first := true
+	add := func(name, op, v string) {
+		if !first {
 			b.WriteByte(',')
 		}
-		b.WriteString(n + "=" + quote(sel[n]))
+		first = false
+		b.WriteString(name + op + quote(v))
+	}
+	for _, n := range sortedNames(sel) {
+		add(n, "=", sel[n])
+	}
+	for _, n := range sortedNames(selRe) {
+		add(n, "=~", selRe[n])
 	}
 	b.WriteByte('}')
 	for _, c := range contains {
@@ -230,7 +248,7 @@ func (s *Source) Fetch(ctx context.Context, w core.Window) iter.Seq2[core.Event,
 			size = DefaultPageSize
 		}
 		size = min(size, MaxPageSize)
-		logql := BuildQuery(s.Selector, s.Contains)
+		logql := BuildQuery(s.Selector, s.SelectorRegex, s.Contains)
 		fromNs, toNs := w.From.UnixNano(), w.To.UnixNano()
 
 		seen := map[string]struct{}{}
@@ -350,7 +368,7 @@ func (s *Source) Fetch(ctx context.Context, w core.Window) iter.Seq2[core.Event,
 			// A line filter makes "nothing matched" a normal answer, but only if the
 			// selector is shown to be alive in the same window: ask for one entry
 			// without the filter. A silent selector still fails below as no records.
-			probe, err := s.Client.queryRange(ctx, BuildQuery(s.Selector, nil), fromNs, toNs, 1)
+			probe, err := s.Client.queryRange(ctx, BuildQuery(s.Selector, s.SelectorRegex, nil), fromNs, toNs, 1)
 			if err != nil {
 				yield(core.Event{}, fmt.Errorf("loki: liveness probe for an empty filtered window: %w", err))
 				return

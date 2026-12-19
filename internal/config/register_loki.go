@@ -35,8 +35,11 @@ type lokiSpec struct {
 	DatasourceUIDs []string `yaml:"datasource_uids"`
 	// Name labels the source in events, run ids and output. Default "loki:" and the selector.
 	Name string `yaml:"name"`
-	// Selector is the stream labels to read: equality only, 1 to 8 pairs.
+	// Selector is the stream labels to read by equality: at least 1 pair; with selector_regex, at most 8 matchers in all.
 	Selector map[string]string `yaml:"selector"`
+	// SelectorRegex are regex label matchers (name=~"re"), RE2, anchored to the whole value
+	// by Loki. They count toward the 8-matcher cap and need at least one `selector` pair.
+	SelectorRegex map[string]string `yaml:"selector_regex"`
 	// Contains are line filters; every string must appear in the line (AND).
 	Contains []string `yaml:"contains"`
 	Mapper   string   `yaml:"mapper"`
@@ -76,7 +79,7 @@ func (s lokiSpec) label() string {
 	if s.Name != "" {
 		return s.Name
 	}
-	return loki.DefaultLabel(s.Selector)
+	return loki.DefaultLabel(s.Selector, s.SelectorRegex)
 }
 
 func (s lokiSpec) mapperDeclared() (string, map[string]any) { return s.Mapper, s.MapperConfig }
@@ -100,8 +103,11 @@ func (s lokiSpec) validate() error {
 	if s.PageSize < 0 || s.PageSize > loki.MaxPageSize {
 		return fmt.Errorf("page_size %d outside 0..%d", s.PageSize, loki.MaxPageSize)
 	}
-	if len(s.Selector) == 0 || len(s.Selector) > maxSelector {
-		return fmt.Errorf("selector needs 1 to %d label=value pairs", maxSelector)
+	if len(s.Selector) == 0 {
+		return fmt.Errorf("selector needs 1 to %d label=value pairs; selector_regex alone is refused, a regex can match the empty value and select every stream", maxSelector)
+	}
+	if len(s.Selector)+len(s.SelectorRegex) > maxSelector {
+		return fmt.Errorf("selector and selector_regex hold %d matchers, at most %d", len(s.Selector)+len(s.SelectorRegex), maxSelector)
 	}
 	for k, v := range s.Selector {
 		if !lokiLabelName.MatchString(k) {
@@ -109,6 +115,20 @@ func (s lokiSpec) validate() error {
 		}
 		if err := cleanText("selector."+k, v, maxSelectorText); err != nil {
 			return err
+		}
+	}
+	for k, v := range s.SelectorRegex {
+		if !lokiLabelName.MatchString(k) {
+			return fmt.Errorf("selector_regex: label name %q must match [a-zA-Z_][a-zA-Z0-9_]*", k)
+		}
+		if _, dup := s.Selector[k]; dup {
+			return fmt.Errorf("selector_regex.%s: the label is already in selector; one matcher per label", k)
+		}
+		if err := cleanText("selector_regex."+k, v, maxSelectorText); err != nil {
+			return err
+		}
+		if _, err := regexp.Compile(v); err != nil {
+			return fmt.Errorf("selector_regex.%s: not a valid RE2 regular expression: %v", k, err)
 		}
 	}
 	if len(s.Contains) > maxContains {
@@ -191,11 +211,12 @@ func (s lokiSpec) build(env Env) (core.Source, error) {
 		token = v
 	}
 	src := &loki.Source{
-		Client:   loki.New(s.URL, token, s.Tenant, s.DatasourceUIDs),
-		Label:    s.Name,
-		Selector: s.Selector,
-		Contains: s.Contains,
-		PageSize: s.PageSize,
+		Client:        loki.New(s.URL, token, s.Tenant, s.DatasourceUIDs),
+		Label:         s.Name,
+		Selector:      s.Selector,
+		SelectorRegex: s.SelectorRegex,
+		Contains:      s.Contains,
+		PageSize:      s.PageSize,
 	}
 	m, batch, err := buildMapper(s.Mapper, s.MapperConfig, env)
 	if err != nil {
@@ -235,6 +256,9 @@ func (s lokiSpec) describe() ServiceInfo {
 
 func (s lokiSpec) describeSource() SourceDescription {
 	opts := map[string]any{"selector": plainValue(s.Selector)}
+	if len(s.SelectorRegex) > 0 {
+		opts["selector_regex"] = plainValue(s.SelectorRegex)
+	}
 	if len(s.Contains) > 0 {
 		opts["contains"] = slices.Clone(s.Contains)
 	}

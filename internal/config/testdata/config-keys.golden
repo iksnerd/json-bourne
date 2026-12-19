@@ -57,6 +57,7 @@ mapper_config	map[string]interface {}
 name	string
 page_size	int
 selector	map[string]string
+selector_regex	map[string]string
 tenant	string
 token_env	string
 url	string

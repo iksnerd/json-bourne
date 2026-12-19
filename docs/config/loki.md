@@ -11,10 +11,11 @@ This page covers the `loki` source: one Loki, or one Loki data source behind a G
 | `url` | none, required | The base. A Loki root, or a Grafana data source proxy base: `https://grafana.example.com/api/datasources/proxy/uid/<uid>`. `https`; `http` for loopback only. No credentials, no query string, no fragment. A path with `%` or `..` is refused. |
 | `token_env` | none | The *name* of an environment variable holding the bearer token, sent as `Authorization: Bearer <value>`. Same name rule as `api_key_env` (`^[A-Z][A-Z0-9_]{0,63}$`); a pasted token is refused without being echoed. Required when `url` is a Grafana proxy; optional for a Loki that needs none. `jb` has no Keychain path: put the value in the variable, as for Kibana (for example `GRAFANA_SERVICE_ACCOUNT_TOKEN="$(security find-generic-password -s ... -w)" jb hunt ...`). |
 | `datasource_uids` | none | The Grafana data source UIDs this source may read. Required, and must list the UID in `url`, when `url` is a proxy base; refused when `url` names no data source (a list that guards nothing is an error). 1 to 16 entries of `[A-Za-z0-9_-]{1,64}`. The adapter checks it again before every request. |
-| `selector` | none, required | The stream labels to read: 1 to 8 `name: value` pairs. Names match `[a-zA-Z_][a-zA-Z0-9_]*`; values are 1 to 512 characters without control characters. Equality only. |
+| `selector` | none, required | The stream labels to read: 1 to 8 `name: value` pairs. Names match `[a-zA-Z_][a-zA-Z0-9_]*`; values are 1 to 512 characters without control characters. Equality only; for a pattern see `selector_regex`. At least one pair is required, with or without `selector_regex`. |
+| `selector_regex` | none | Regex label matchers, written `name=~"regex"`: `name: regex` pairs with the same name rule as `selector`. Each regex is 1 to 512 characters without control characters (write `\n` as the two characters, not a newline) and must compile as RE2 (Go `regexp`; no lookahead or backreference), checked at load. Loki anchors it to the whole label value, so `ext-.*` matches `ext-abc` and not `my-ext-abc`. A label may appear in `selector` or in `selector_regex`, not both. `selector` and `selector_regex` together hold at most 8 matchers. `selector_regex` alone is refused: a regex can match the empty value, and a query of only such matchers selects every stream. |
 | `contains` | none | Up to 8 line filters, 1 to 256 characters each, no control characters; every one must appear in the line (AND). |
 | `tenant` | none | One tenant, sent as `X-Scope-OrgID`. The `a\|b` multi-tenant form is refused. |
-| `name` | `loki:<selector>` | As for `kibana`. The default is `loki:` and the selector as sorted `name=value` pairs, for example `loki:app=ingress-nginx,env=prod`. |
+| `name` | `loki:<selector>` | As for `kibana`. The default is `loki:` and the selector as sorted `name=value` pairs, for example `loki:app=ingress-nginx,env=prod`. Regex matchers follow, as sorted `name=~regex` pairs, so two sources that differ only in a regex have different default labels. |
 | `mapper`, `mapper_config` | `default` | The same registry as `kibana`, plugin mappers included; see [Mappers](mappers.md). `cri_unwrap` and `json_line` read what the shipper wrote (a runtime prefix, a JSON envelope, JSON per line): see "On a Loki source" there. |
 | `page_size` | `1000` | `0` to `5000`. `0` takes the default. 5000 is Loki's default `max_entries_limit_per_query`; a server with a lower cap answers 400 and the source is `unavailable` until `page_size` is lowered. |
 
@@ -30,7 +31,18 @@ sources:
     mapper: nginx_ingress
 ```
 
-There is no raw LogQL key. `jb` writes `{app="ingress-nginx",env="prod"} |= "/login"` itself and quotes every value, so a value cannot end the string. The source is not searchable: `jb hunt --search` refuses a config that holds one.
+There is no raw LogQL key. `jb` writes `{app="ingress-nginx",env="prod"} |= "/login"` itself and quotes every value and every regex (a backslash and a double quote are escaped, a control character is refused), so neither can end the string. The source is not searchable: `jb hunt --search` refuses a config that holds one.
+
+### Picking one of several similar pods
+
+Pod names carry a restart hash (`<deployment>-<replicaset-hash>-<pod-hash>`), so equality on `pod` breaks at every rollout. When one namespace holds two controllers whose pods differ only by a name prefix, match the prefix:
+
+```yaml
+    selector: {namespace: ingress-nginx}
+    selector_regex: {pod: 'external-controller-.*'}
+```
+
+This writes `{namespace="ingress-nginx",pod=~"external-controller-.*"}` and reads the external controller's pods across restarts. Do not use `contains` for this: the controller's name is not in the log line, so a line filter on it matches nothing, or matches a different text by accident. A line filter chooses lines; a label matcher chooses streams.
 
 ### What the source does
 

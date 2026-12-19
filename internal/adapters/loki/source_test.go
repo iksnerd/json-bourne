@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/iksnerd/json-bourne/internal/core"
 )
@@ -520,15 +521,115 @@ func TestCancelledContextStops(t *testing.T) {
 }
 
 func TestBuildQueryQuotesValues(t *testing.T) {
-	got := BuildQuery(map[string]string{"b": `x"y\z`, "a": "1"}, []string{`/login" or {x="y"}`})
+	got := BuildQuery(map[string]string{"b": `x"y\z`, "a": "1"}, nil, []string{`/login" or {x="y"}`})
 	want := `{a="1",b="x\"y\\z"} |= "/login\" or {x=\"y\"}"`
 	if got != want {
 		t.Fatalf("got  %s\nwant %s", got, want)
 	}
 }
 
+func TestBuildQueryWritesRegexMatchersAfterEqualityOnes(t *testing.T) {
+	got := BuildQuery(
+		map[string]string{"namespace": "ingress-nginx", "app": "x"},
+		map[string]string{"pod": `external-ingress-nginx-controller-.*`, "container": `a|b`},
+		[]string{"/login"})
+	want := `{app="x",namespace="ingress-nginx",container=~"a|b",pod=~"external-ingress-nginx-controller-.*"} |= "/login"`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+// Each regex is one LogQL string whatever it holds: a quote, a backslash, a brace, a
+// newline. The expected text is written by hand, not by quote().
+func TestBuildQueryRegexCorpus(t *testing.T) {
+	for _, c := range []struct{ re, want string }{
+		{`a.*`, `"a.*"`},
+		{`a\.b`, `"a\\.b"`},
+		{`say "hi"`, `"say \"hi\""`},
+		{`x"} or {y=~".*`, `"x\"} or {y=~\".*"`},
+		{`end\`, `"end\\"`},
+		{`\"`, `"\\\""`},
+		{`a}b{c`, `"a}b{c"`},
+		{"a\nb", `"a\x0ab"`},
+		{"a\x00b", `"a\x00b"`},
+		{`a\nb`, `"a\\nb"`},
+	} {
+		got := BuildQuery(map[string]string{"app": "x"}, map[string]string{"pod": c.re}, nil)
+		want := `{app="x",pod=~` + c.want + `}`
+		if got != want {
+			t.Errorf("regex %q:\n got  %s\n want %s", c.re, got, want)
+		}
+	}
+}
+
+func TestDefaultLabelIncludesRegexMatchers(t *testing.T) {
+	sel := map[string]string{"namespace": "ingress-nginx"}
+	a := DefaultLabel(sel, map[string]string{"pod": "ext-.*"})
+	b := DefaultLabel(sel, map[string]string{"pod": "int-.*"})
+	if a != "loki:namespace=ingress-nginx,pod=~ext-.*" || a == b {
+		t.Fatalf("labels %q and %q", a, b)
+	}
+	if got := DefaultLabel(sel, nil); got != "loki:namespace=ingress-nginx" {
+		t.Fatalf("label without a regex changed: %q", got)
+	}
+}
+
+func TestFetchSendsTheRegexQueryAndTheProbeKeepsIt(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{{labels: map[string]string{"app": "ingress"}, ts: t0.UnixNano() + 1, line: "hello"}}}
+	srv := f.serve()
+	defer srv.Close()
+	s := newSource(srv.URL, func(s *Source) {
+		s.SelectorRegex = map[string]string{"pod": `ext-[a-z]+-\d"`}
+		s.Contains = []string{"nomatch"}
+	})
+	if _, err := drain(s, win(t0, t0.Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`{app="ingress",pod=~"ext-[a-z]+-\\d\""} |= "nomatch"`,
+		`{app="ingress",pod=~"ext-[a-z]+-\\d\""}`,
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.queries) != 2 || f.queries[0] != want[0] || f.queries[1] != want[1] {
+		t.Fatalf("queries %q\nwant    %q", f.queries, want)
+	}
+}
+
+// unquoteLogQL reads one LogQL double-quoted string at q[i] and returns its value and the
+// index after it. It fails on anything the writer must not produce.
+func unquoteLogQL(t *testing.T, q string, i int) (string, int) {
+	t.Helper()
+	if i >= len(q) || q[i] != '"' {
+		t.Fatalf("no string at %d in %q", i, q)
+	}
+	var b strings.Builder
+	for i++; i < len(q); i++ {
+		switch c := q[i]; {
+		case c == '"':
+			return b.String(), i + 1
+		case c == '\\' && i+1 < len(q) && (q[i+1] == '\\' || q[i+1] == '"'):
+			b.WriteByte(q[i+1])
+			i++
+		case c == '\\' && i+3 < len(q) && q[i+1] == 'x':
+			n, err := strconv.ParseUint(q[i+2:i+4], 16, 8)
+			if err != nil {
+				t.Fatalf("bad escape in %q", q)
+			}
+			b.WriteByte(byte(n))
+			i += 3
+		case c == '\\' || c < 0x20 || c == 0x7f:
+			t.Fatalf("raw control or lone backslash at %d in %q", i, q)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	t.Fatalf("string not closed in %q", q)
+	return "", 0
+}
+
 func FuzzBuildQueryNeverEscapesTheString(f *testing.F) {
-	for _, s := range []string{"", `"`, `\`, `\"`, "a\nb", `" } |= "x`, "\x00"} {
+	for _, s := range []string{"", `"`, `\`, `\"`, "a\nb", `" } |= "x`, "\x00", `x"} or {y=~".*`, `a\.b`} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, v string) {
@@ -550,6 +651,35 @@ func FuzzBuildQueryNeverEscapesTheString(f *testing.F) {
 		}
 		if q[0] != '"' || end != len(q)-1 {
 			t.Fatalf("quote(%q) = %s ends the string early", v, q)
+		}
+		if !utf8.ValidString(v) {
+			return // config values come from YAML, which is valid UTF-8; the writer substitutes U+FFFD
+		}
+		// The same text as an equality value, a regex and a line filter: the query has
+		// exactly the three matchers and the filter, and each reads back as v.
+		full := BuildQuery(map[string]string{"a": v}, map[string]string{"b": v}, []string{v})
+		i := 0
+		expect := func(lit string) {
+			if !strings.HasPrefix(full[i:], lit) {
+				t.Fatalf("query %q: want %q at %d", full, lit, i)
+			}
+			i += len(lit)
+		}
+		var got string
+		expect(`{a=`)
+		got, i = unquoteLogQL(t, full, i)
+		if got != v {
+			t.Fatalf("equality value read back as %q, want %q", got, v)
+		}
+		expect(`,b=~`)
+		got, i = unquoteLogQL(t, full, i)
+		if got != v {
+			t.Fatalf("regex read back as %q, want %q", got, v)
+		}
+		expect(`} |= `)
+		got, i = unquoteLogQL(t, full, i)
+		if got != v || i != len(full) {
+			t.Fatalf("filter read back as %q (end %d of %d), want %q", got, i, len(full), v)
 		}
 	})
 }

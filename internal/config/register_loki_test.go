@@ -113,6 +113,15 @@ func TestLokiRefusals(t *testing.T) {
 		"mapper_config on plain": {nil, "    mapper_config: {a: 1}\n", "mapper_config"},
 		"bad name":               {nil, "    name: Has/Slash\n", "name must match"},
 		"uid not a uid":          {map[string]string{"uids": "datasource_uids: [\"a b\"]"}, "", "data source UID"},
+		"regex alone":            {map[string]string{"sel": `selector_regex: {pod: "ext-.*"}`}, "", "selector_regex alone is refused"},
+		"bad regex":              {nil, "    selector_regex: {pod: \"ext-(\"}\n", "RE2"},
+		"lookahead is not RE2":   {nil, "    selector_regex: {pod: \"(?=x)y\"}\n", "RE2"},
+		"regex too long":         {nil, "    selector_regex: {pod: \"" + strings.Repeat("a", 513) + "\"}\n", "1-512"},
+		"empty regex":            {nil, "    selector_regex: {pod: \"\"}\n", "selector_regex.pod"},
+		"regex bad name":         {nil, "    selector_regex: {\"a-b\": x}\n", "label name"},
+		"regex control char":     {nil, "    selector_regex: {pod: \"a\\nb\"}\n", "control"},
+		"label in both":          {nil, "    selector_regex: {app: \"x.*\"}\n", "one matcher per label"},
+		"too many matchers":      {nil, "    selector_regex: {a1: x, a2: x, a3: x, a4: x, a5: x, a6: x, a7: x, a8: x}\n", "at most 8"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -245,5 +254,66 @@ func TestValidStoredLabelAcceptsALokiDefault(t *testing.T) {
 		if ValidStoredLabel(l) {
 			t.Errorf("%q accepted", l)
 		}
+	}
+}
+
+const lokiRegexBody = `    url: http://127.0.0.1:%s
+    selector: {namespace: ingress-nginx}
+    selector_regex: {pod: 'external-ingress-nginx-controller-.*'}
+    contains: ["/login"]
+`
+
+func TestLokiSelectorRegexBuildsNamesAndQueries(t *testing.T) {
+	t0 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	var queries []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		queries = append(queries, r.URL.Query().Get("query"))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"status":"success","data":{"resultType":"streams","result":[{"stream":{"pod":"x"},"values":[["`+fmt.Sprint(t0.UnixNano()+1)+`","a /login line"]]}]}}`)
+	}))
+	defer srv.Close()
+	port := srv.URL[strings.LastIndex(srv.URL, ":")+1:]
+	f, err := Parse([]byte(lokiCfg(fmt.Sprintf(lokiRegexBody, port))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := f.Build(envOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := rt.Sources[0]
+	if want := "loki:namespace=ingress-nginx,pod=~external-ingress-nginx-controller-.*"; src.Name() != want {
+		t.Fatalf("name %q, want %q", src.Name(), want)
+	}
+	for _, err := range src.Fetch(context.Background(), core.Window{From: t0, To: t0.Add(time.Hour)}) {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := `{namespace="ingress-nginx",pod=~"external-ingress-nginx-controller-.*"} |= "/login"`
+	if len(queries) != 1 || queries[0] != want {
+		t.Fatalf("queries %q, want %q", queries, want)
+	}
+	if opts := f.Describe(); !strings.Contains(fmt.Sprint(opts), "selector_regex") {
+		t.Fatalf("describe lacks selector_regex: %v", opts)
+	}
+}
+
+func TestLokiTwoSourcesWithDifferentRegexesDoNotShareALabel(t *testing.T) {
+	body := func(re string) string {
+		return "    url: https://loki.example.com\n    selector: {namespace: ingress-nginx}\n    selector_regex: {pod: '" + re + "'}\n"
+	}
+	a, err := Parse([]byte(lokiCfg(body("external-.*"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Parse([]byte(lokiCfg(body("internal-.*"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ra, _ := a.Build(envOf(nil))
+	rb, _ := b.Build(envOf(nil))
+	if ra.Sources[0].Name() == rb.Sources[0].Name() {
+		t.Fatalf("same label %q", ra.Sources[0].Name())
 	}
 }
