@@ -1,0 +1,7 @@
+{
+ "time": "2026-12-01T10:00:00Z",
+ "fields": {
+  "level": "Warning",
+  "log_message": "slow call"
+ }
+}

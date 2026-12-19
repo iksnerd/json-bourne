@@ -10,6 +10,8 @@ A mapper turns one document's `_source` into an event. All mappers produce the s
 | `keycloak` | the Keycloak event line in `message`, `key="value", key="value"` | `event_type`, `outcome` (`success` or `error`), `error` and `reason` when present, `client_ip`, `realm`, `client_id`, and `username`, `email` and `user_id` only when the line has a real one, and `email_domain`: the text after the last `@` of `email` (else of `username`), lower-cased, trailing dots removed, present only when that text is a plausible domain. It holds no local part, so `key_field: email_domain` needs no `hash_keys`; a finding shows the domain. No HTTP status: a Keycloak event has none. |
 | `nginx_ingress` | the nginx access line in `message` | `client_ip`, `method`, `path` (query string removed), `status` (number), `user_agent`, and `referer` when the line has one. |
 | `request_dump` | an application request logged as a text dump in `message` (`=== Request Info ===`, then `method = ...`, `path = ...` and one `header = NAME    value = VALUE` line per header). Takes a `mapper_config`. | `method`, `path` (query string removed), `client_ip` (only from the header you name), `user_agent`, and one field per `header_fields` entry. No `status`: the response is another log record. |
+| `json_line` | one JSON object per line in `message` (an API gateway access log, an ECS record). Takes a `mapper_config` with `fields`. | One field per `fields` entry, lifted from its dotted path. No other member of the record. |
+| `cri_unwrap` | a container-runtime prefix (`<time> stdout F `), and optionally a JSON envelope, in front of the text another mapper reads. Takes a `mapper_config` with `inner`. | Whatever `inner` emits. |
 
 `keycloak` notes (the exact input and output contract, the limits and the test corpus are in [WRITING-A-SOURCE.md](../WRITING-A-SOURCE.md#mapper-contract)):
 
@@ -82,6 +84,43 @@ mapper_config:
 - **`client_ip` is the header you name and nothing else.** The dump carries no peer address. If the header is absent, repeated, a list, or not an address, there is no `client_ip` (a repeated one is ambiguous, and picking a copy would let a request choose its own address); the event is then unkeyed for a detector. Name a header your edge sets and overwrites. A header the client can set is not an address.
 - `method` and `path` are read only before the first header line, so a header value cannot supply them. A record that is not a request dump (a response record, free text) is unparsable and counted, so put a `filter` on the request banner (`match_phrase` on `=== Request Info ===`) to keep the query to request records.
 - `user_agent` over 512 bytes is cut at 512, not dropped, so a long agent does not leave the log; a header value over 1024 bytes, or a marker value over 256, is not carried as a different value.
+
+## On a Loki source
+
+A `loki` source hands a mapper `{"@timestamp", "message": <the whole line>, "labels": {...}}`, so what a mapper reads is the line as the shipper wrote it. Three families of line, and the config that reads each (measured against a live Loki, with the Kibana mapper as the reference; synthetic lines are in `internal/config/register_loki_mappers_test.go`):
+
+| The line | `mapper` | Notes |
+|---|---|---|
+| Keycloak: `<time> stdout F {"message":"type=\"LOGIN_ERROR\", ...", ...}` | `cri_unwrap` with `inner: keycloak`, `envelope_field: message` | Same fields as the `keycloak` mapper on the Kibana text, because it is that mapper, run on the envelope's `message`. |
+| Ingress nginx, plain access line | `nginx_ingress` | Unchanged. |
+| nginx behind a CRI prefix (the infra gateway) | `cri_unwrap` with `inner: nginx_ingress` | `nginx_ingress` alone counts these lines as unparsable: it reads a line that starts with the address. |
+| APISIX, BOS (ECS), .NET: JSON per line | `json_line` | Lifts the paths you name. |
+
+```yaml
+mapper: cri_unwrap
+mapper_config:
+  inner: keycloak             # required: a built-in mapper (not cri_unwrap, not a plugin)
+  inner_config: {}            # that mapper's own mapper_config, if it takes one
+  envelope_field: message     # optional: the member of the JSON envelope that holds the text
+```
+
+`cri_unwrap` removes the prefix only in its exact shape (a parsable time, `stdout` or `stderr`, `F` or `P`, single spaces); text that only looks like one is left alone, and a line without a prefix passes through. A partial line (flag `P`) is a fragment and is counted unparsable, never mapped. With `envelope_field`, the text must be a JSON object with that member as a string, or the line is unparsable. The envelope's other members are dropped. The event time is the time Loki gave the entry. The inner mapper's `Raw` is the document it was handed, with `message` replaced by the unwrapped text: so for `keycloak` it is the Keycloak line plus the stream labels, and for `nginx_ingress` it is the whole access line, query string included (as it is on a Kibana source; `nginx_ingress` removes the query from `path` but not from `Raw`).
+
+```yaml
+mapper: json_line
+mapper_config:
+  fields:                     # event field: dotted path in the line's JSON
+    client_ip: client_ip
+    method: request.method
+    path: request.uri
+    user_agent: request.headers.user-agent
+    status: response.status
+    level: log.level          # ECS: nested or one flat "log.level" member, either is found
+```
+
+`json_line` reads the JSON object in `message` and lifts only the paths you name; every other member, headers included, stays out. A path with a credential-bearing segment (`auth`, `cookie`, `token`, `secret`, `password`, `session`, `api-key`, ... the list of `request_dump`) is a load error. Names with a meaning are typed: `client_ip` an address (canonical form), `status` an integer 100 to 599 (a number or numeric text), `method` upper-case letters, `path` and `referer` with the query string and fragment removed, `user_agent` cut at 512 bytes. A value of the wrong type or shape is left out and the event kept. Any other field takes a string, number or boolean as text (up to 1024 bytes). A line that is not a JSON object, or in which none of the paths holds a value, is counted unparsable. A line with some paths missing keeps the fields it has. `Raw` holds the time and the lifted fields and nothing else: a record can carry a secret in any member, and a name list cannot find one in a free-text value. The event time is Loki's, not the line's own `@timestamp`.
+
+A detector that reads a field the `json_line` config does not lift is refused at load, as for `request_dump`.
 
 ## Plugin mappers
 

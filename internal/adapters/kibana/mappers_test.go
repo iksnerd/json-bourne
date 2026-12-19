@@ -119,7 +119,7 @@ func TestMapperRegistry(t *testing.T) {
 		t.Fatal("default is not registered")
 	}
 	names := strings.Join(MapperNames(), ",")
-	if names != "default,keycloak,nginx_ingress,request_dump" {
+	if names != "cri_unwrap,default,json_line,keycloak,nginx_ingress,request_dump" {
 		t.Errorf("MapperNames = %q", names)
 	}
 }
@@ -253,5 +253,29 @@ func TestKeycloakAllUnparsableIsNoRecords(t *testing.T) {
 	_, err := collect(t, kcSource(srv), context.Background())
 	if !errors.Is(err, core.ErrNoRecords) || !strings.Contains(err.Error(), "unparsable") {
 		t.Fatalf("err = %v, want core.ErrNoRecords naming the unparsable count", err)
+	}
+}
+
+// A mapper whose config is required is registered (the config loader resolves a name with
+// LookupMapper before it checks the config), and NewMapper is where the config is checked.
+func TestMappersThatNeedAConfig(t *testing.T) {
+	for _, name := range []string{"json_line", "cri_unwrap"} {
+		if _, ok := LookupMapper(name); !ok {
+			t.Errorf("%s is not registered", name)
+		}
+		if _, err := NewMapper(name, nil); err == nil {
+			t.Errorf("%s built without a config", name)
+		}
+	}
+	jl := map[string]any{"fields": map[string]any{"client_ip": "ip", "status": "s"}}
+	if got := strings.Join(MapperFields("json_line", jl), ","); got != "client_ip,status" {
+		t.Errorf("json_line fields = %q", got)
+	}
+	// cri_unwrap emits what its inner mapper does.
+	if got := strings.Join(MapperFields("cri_unwrap", map[string]any{"inner": "json_line", "inner_config": jl}), ","); got != "client_ip,status" {
+		t.Errorf("cri_unwrap fields = %q", got)
+	}
+	if MapperFields("cri_unwrap", map[string]any{"inner": "keycloak"}) != nil {
+		t.Error("a mapper whose output is not known from its config must report nil")
 	}
 }

@@ -1,0 +1,9 @@
+{
+ "time": "2026-12-01T10:00:00Z",
+ "fields": {
+  "client_ip": "198.51.100.7",
+  "method": "GET",
+  "path": "/a",
+  "status": 401
+ }
+}

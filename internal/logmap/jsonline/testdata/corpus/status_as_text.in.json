@@ -1,0 +1,4 @@
+{
+ "message": "{\"client_ip\": \"198.51.100.7\", \"request\": {\"method\": \"POST\", \"uri\": \"/v1/example/login?subscription-key=made-up-key-123&x=1\", \"headers\": {\"user-agent\": \"ExampleAgent/1.0\", \"authorization\": \"Bearer made-up-token-abc\"}}, \"response\": {\"status\": \"503\"}}",
+ "@timestamp": "2026-12-01T10:00:00Z"
+}

@@ -82,7 +82,7 @@ The operations (RFC 0010) are the third way in. `jb.Operations()` and `jb.Call` 
 | `internal/guardedhttp` | The one HTTP client with the passive-only guards (dial guard, redirect rules) used by `bgp`, `rdap` and `crtsh`. | Standard library only. |
 | `internal/casefile` | Loads and validates a case directory: `case.yaml`, actor and estate files, the git guard. | The standard library and the YAML package. |
 | `internal/estategraph` | The estate graph model (degree, components, layered layout). No I/O. | `core` and the `graph` package. |
-| `internal/logmap/*` | The built-in mappers `keycloak` and `requestdump`. | `core` and the standard library. |
+| `internal/logmap/*` | The built-in mappers `keycloak`, `requestdump` and `jsonline`, and `criunwrap`, the pure part of the `cri_unwrap` wrapper. | `core` and the standard library. |
 | `internal/piiguard` | The one place that knows which event fields hold personal data. | The standard library only. |
 | `internal/safefile` | Reads operator-writable local files without trusting what the path points at. | The standard library only. |
 | `internal/archtest` | The tests that enforce this table (see "The dependency rules are tests"). | Tests only. |

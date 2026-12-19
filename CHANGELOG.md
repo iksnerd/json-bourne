@@ -4,6 +4,9 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+### Added
+- Two built-in mappers so a `loki` source can read what a `kibana` source reads (the maintainer's exception for the Loki source is extended to them; no new config key, they are registry names with a `mapper_config`). `cri_unwrap` removes a container-runtime prefix (`<time> stdout F `) and optionally a JSON envelope, then runs a named built-in mapper (`inner`, with `inner_config`) on the text: `cri_unwrap` with `inner: keycloak` and `envelope_field: message` reads Keycloak in Loki with the output of the `keycloak` mapper, and `inner: nginx_ingress` reads nginx lines behind a prefix. A partial runtime line (flag `P`) is counted unparsable. `json_line` lifts named dotted paths of a JSON-per-line record (APISIX, ECS, .NET) into event fields (`fields: {client_ip: client_ip, status: response.status, ...}`); a credential-bearing path is a load error, `Raw` holds only the lifted fields, and a line that is not JSON or holds none of the paths is counted unparsable. `nginx_ingress` is unchanged and reads plain ingress-nginx lines from Loki as it does from Kibana. New packages `internal/logmap/criunwrap` and `internal/logmap/jsonline` (pure, with archtest rules and a corpus for `json_line`); tests run synthetic lines through a fake Loki and the config for all three families. A `mapper_config` that is required (`json_line`, `cri_unwrap`) no longer makes the registry report the name as unknown. Documented in `docs/config/mappers.md`.
+
 ## [0.13.0] - 2026-12-19
 
 ### Added

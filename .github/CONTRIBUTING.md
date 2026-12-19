@@ -51,7 +51,7 @@ Decided 2026-11-06. The last feature work before 1.0 was the `newkey` severity f
 
 Exception, decided 2026-11-07: the freeze is lifted for `jb serve` (the dashboard) only, so it can be the one interface to a case. The dashboard rules stay: GET only, strict CSP, no `templ.Raw`, read-only store, no verdict colour, no case-specific code. A change that adds a route, a store query or a data source needs an RFC; a change that only renders data the page already has does not. Detectors, config keys, formats and every other command stay frozen.
 
-Exception, decided 2026-12-19: the freeze is lifted for the `loki` source (RFC 0020) only. Everything else stays frozen.
+Exception, decided 2026-12-19: the freeze is lifted for the `loki` source (RFC 0020) only. Everything else stays frozen. Extended 2026-12-20 to two built-in mappers a Loki source needs in place of Kibana, `cri_unwrap` and `json_line` (registry names with a `mapper_config`; no new config key, no contract change).
 
 ## Compatibility before 1.0
 

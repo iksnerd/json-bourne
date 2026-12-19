@@ -1,0 +1,4 @@
+{
+ "message": "{\"log\": {\"level\": \"Error\"}, \"message\": \"order 42 failed\"}",
+ "@timestamp": "2026-12-01T10:00:00Z"
+}

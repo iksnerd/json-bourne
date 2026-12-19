@@ -1,6 +1,7 @@
 package kibana
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/iksnerd/json-bourne/internal/core"
+	"github.com/iksnerd/json-bourne/internal/logmap/criunwrap"
+	"github.com/iksnerd/json-bourne/internal/logmap/jsonline"
 	"github.com/iksnerd/json-bourne/internal/logmap/keycloak"
 	"github.com/iksnerd/json-bourne/internal/logmap/requestdump"
 )
@@ -39,17 +42,27 @@ var mappers = map[string]Mapper{
 // names the fault. With no config the factory builds the mapper's defaults.
 var configurable = map[string]func(cfg map[string]any) (Mapper, error){
 	"request_dump": RequestDumpMapper,
+	"json_line":    JSONLineMapper,
 }
 
+// cri_unwrap composes with the registry (it builds its inner mapper through NewMapper), so
+// it cannot sit in the map literal above: that would be an initialization cycle.
+func init() { configurable["cri_unwrap"] = CRIUnwrapMapper }
+
 // LookupMapper returns the mapper registered under name, with its defaults when the
-// mapper is configurable.
+// mapper is configurable. A configurable mapper that has no usable defaults (json_line and
+// cri_unwrap need a mapper_config) is reported found with a nil Mapper: the name is
+// registered, and NewMapper checks its config.
 func LookupMapper(name string) (Mapper, bool) {
 	if m, ok := mappers[name]; ok {
 		return m, true
 	}
 	if f, ok := configurable[name]; ok {
 		m, err := f(nil)
-		return m, err == nil
+		if err != nil {
+			return nil, true
+		}
+		return m, true
 	}
 	return nil, false
 }
@@ -84,7 +97,25 @@ func ConfigurableMapperNames() []string {
 // MapperFields returns the event fields a configured built-in mapper can emit, or nil
 // when the mapper is not one whose output is known from its config.
 func MapperFields(name string, cfg map[string]any) []string {
-	if name != "request_dump" {
+	switch name {
+	case "request_dump":
+	case "json_line":
+		c, err := jsonline.ParseConfig(cfg)
+		if err != nil {
+			return nil
+		}
+		m, err := jsonline.New(c)
+		if err != nil {
+			return nil
+		}
+		return m.Fields()
+	case "cri_unwrap":
+		c, err := parseCRIConfig(cfg)
+		if err != nil {
+			return nil
+		}
+		return MapperFields(c.Inner, c.InnerConfig)
+	default:
 		return nil
 	}
 	c, err := requestdump.ParseConfig(cfg)
@@ -226,5 +257,109 @@ func RequestDumpMapper(cfg map[string]any) (Mapper, error) {
 		default:
 			return core.Event{}, fmt.Errorf("kibana: %w", err)
 		}
+	}, nil
+}
+
+// JSONLineMapper builds the json_line mapper (internal/logmap/jsonline) from a
+// mapper_config: fields, a map of event field to dotted path. The mapper lifts only those
+// paths, never a credential member, and stores only the lifted fields in Raw.
+func JSONLineMapper(cfg map[string]any) (Mapper, error) {
+	c, err := jsonline.ParseConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	jl, err := jsonline.New(c)
+	if err != nil {
+		return nil, err
+	}
+	return func(src map[string]any) (core.Event, error) {
+		doc, err := json.Marshal(src)
+		if err != nil {
+			return core.Event{}, fmt.Errorf("kibana: marshal document: %w", err)
+		}
+		ev, err := jl.Map(doc)
+		switch {
+		case err == nil:
+			return ev, nil
+		case errors.Is(err, jsonline.ErrUnparsable):
+			return core.Event{}, fmt.Errorf("%w: %s", ErrUnparsable, strings.TrimPrefix(err.Error(), jsonline.ErrUnparsable.Error()+": "))
+		default:
+			return core.Event{}, fmt.Errorf("kibana: %w", err)
+		}
+	}, nil
+}
+
+// criConfig is the mapper_config of cri_unwrap.
+type criConfig struct {
+	// Inner names the built-in mapper that reads the unwrapped text. Required.
+	Inner string `json:"inner"`
+	// InnerConfig is that mapper's mapper_config.
+	InnerConfig map[string]any `json:"inner_config"`
+	// EnvelopeField, when set, names the member of a JSON envelope that holds the text.
+	EnvelopeField string `json:"envelope_field"`
+}
+
+func parseCRIConfig(raw map[string]any) (criConfig, error) {
+	var c criConfig
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return c, fmt.Errorf("cri_unwrap: config is not plain data: %v", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return criConfig{}, fmt.Errorf("cri_unwrap: mapper_config: %v", err)
+	}
+	if c.Inner == "" {
+		return criConfig{}, errors.New("cri_unwrap: mapper_config.inner is required: the built-in mapper that reads the unwrapped text, for example keycloak or nginx_ingress")
+	}
+	if c.Inner == "cri_unwrap" || strings.HasPrefix(c.Inner, pluginPrefix) {
+		return criConfig{}, fmt.Errorf("cri_unwrap: inner %q is not allowed: name a built-in mapper other than cri_unwrap (a plugin mapper reads the whole document, not the unwrapped text)", c.Inner)
+	}
+	if c.EnvelopeField != "" && (len(c.EnvelopeField) > 64 || strings.ContainsAny(c.EnvelopeField, "\x00\n\r")) {
+		return criConfig{}, errors.New("cri_unwrap: envelope_field must be a short member name")
+	}
+	return c, nil
+}
+
+// pluginPrefix mirrors the config package's marker for an allowlisted plugin mapper.
+const pluginPrefix = "plugin:"
+
+// CRIUnwrapMapper builds the cri_unwrap mapper: it removes a container-runtime prefix
+// from the document's `message` (and, with envelope_field, unwraps the JSON envelope that
+// holds the text) and hands the result to the inner mapper as `message`, with every other
+// member of the document unchanged. The inner mapper's output is what the event holds.
+// The prefix and the envelope's other members are not in the event; Raw is whatever the
+// inner mapper stores for the rewritten document.
+func CRIUnwrapMapper(cfg map[string]any) (Mapper, error) {
+	if cfg == nil {
+		return nil, errors.New("cri_unwrap: mapper_config is required (inner: the mapper that reads the unwrapped text)")
+	}
+	c, err := parseCRIConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	inner, err := NewMapper(c.Inner, c.InnerConfig)
+	if err != nil {
+		return nil, fmt.Errorf("cri_unwrap: inner mapper %q: %v", c.Inner, err)
+	}
+	return func(src map[string]any) (core.Event, error) {
+		line, ok := src["message"].(string)
+		if !ok {
+			return core.Event{}, fmt.Errorf("%w: no text field %q", ErrUnparsable, "message")
+		}
+		text, err := criunwrap.Unwrap(line, c.EnvelopeField)
+		if err != nil {
+			if errors.Is(err, criunwrap.ErrUnparsable) {
+				return core.Event{}, fmt.Errorf("%w: %s", ErrUnparsable, strings.TrimPrefix(err.Error(), criunwrap.ErrUnparsable.Error()+": "))
+			}
+			return core.Event{}, fmt.Errorf("kibana: %w", err)
+		}
+		doc := make(map[string]any, len(src))
+		for k, v := range src {
+			doc[k] = v
+		}
+		doc["message"] = text
+		return inner(doc)
 	}, nil
 }
