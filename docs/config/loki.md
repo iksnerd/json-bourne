@@ -14,6 +14,9 @@ This page covers the `loki` source: one Loki, or one Loki data source behind a G
 | `selector` | none, required | The stream labels to read: 1 to 8 `name: value` pairs. Names match `[a-zA-Z_][a-zA-Z0-9_]*`; values are 1 to 512 characters without control characters. Equality only; for a pattern see `selector_regex`. At least one pair is required, with or without `selector_regex`. |
 | `selector_regex` | none | Regex label matchers, written `name=~"regex"`: `name: regex` pairs with the same name rule as `selector`. Each regex is 1 to 512 characters without control characters (write `\n` as the two characters, not a newline) and must compile as RE2 (Go `regexp`; no lookahead or backreference), checked at load. Loki anchors it to the whole label value, so `ext-.*` matches `ext-abc` and not `my-ext-abc`. A label may appear in `selector` or in `selector_regex`, not both. `selector` and `selector_regex` together hold at most 8 matchers. `selector_regex` alone is refused: a regex can match the empty value, and a query of only such matchers selects every stream. |
 | `contains` | none | Up to 8 line filters, 1 to 256 characters each, no control characters; every one must appear in the line (AND). |
+| `contains_fold` | `false` | `true` makes every `contains` phrase match in any letter case, as a Kibana `match_phrase` does for case. Each phrase is sent as the RE2 line filter `\|~ "(?i)<phrase>"` with the phrase quoted as a literal (`regexp.QuoteMeta`, then LogQL quoting), so a `.`, a `\` or a `"` in it is text, not syntax. Every phrase is still its own filter, so they are ANDed as before. Needs `contains`; refused without it. Default is the case-sensitive substring `\|= "<phrase>"`. A regex filter is slower than a substring filter on a large window; the 256-character cap applies to the phrase as written. |
+| `empty_is_quiet` | `false` | `true` opts this source in to a quiet answer for an empty window; see "Quiet windows" below. A detector's own `empty_is_quiet` is accepted over a `loki` source only when the source sets this. |
+| `quiet_lookback` | `24h` | How far back the liveness check looks: `1m` to `7d` (`30m`, `24h`, `2d`). Needs `empty_is_quiet: true`; refused without it. |
 | `tenant` | none | One tenant, sent as `X-Scope-OrgID`. The `a\|b` multi-tenant form is refused. |
 | `name` | `loki:<selector>` | As for `kibana`. The default is `loki:` and the selector as sorted `name=value` pairs, for example `loki:app=ingress-nginx,env=prod`. Regex matchers follow, as sorted `name=~regex` pairs, so two sources that differ only in a regex have different default labels. |
 | `mapper`, `mapper_config` | `default` | The same registry as `kibana`, plugin mappers included; see [Mappers](mappers.md). `cri_unwrap` and `json_line` read what the shipper wrote (a runtime prefix, a JSON envelope, JSON per line): see "On a Loki source" there. |
@@ -62,6 +65,32 @@ This writes `{namespace="ingress-nginx",pod=~"external-controller-.*"}` and read
 | Lines that no mapper parses | Counted in `unparsable`; if nothing parsed at all, `no_records`. |
 | Connection error, timeout, 401, 403, 429, 5xx, 400, a redirect, a non-JSON reply, a result type other than `streams`, an entry outside the window, a data source outside `datasource_uids` | `unavailable`. The error has the status and never the body, the token or the data source reply. |
 
-Loki returns no total, so no number of "documents in the index" is ever reported. `empty_is_quiet` and a `newkey` `history` block both need a count and are refused at load for a Loki source, naming it; a hunt whose detectors find nothing in a quiet Loki window therefore ends incomplete, never clean. A request is sent once: there is no retry.
+Loki returns no total, so no number of "documents in the index" is ever reported. A `newkey` `history` block needs a count and is refused at load for a Loki source, naming it. A detector's `empty_is_quiet` is refused too, unless the source opted in (next section); without it a hunt whose detectors find nothing in a quiet Loki window ends incomplete, never clean. A request is sent once: there is no retry.
+
+### Quiet windows
+
+By default an empty window is `no_records`, because Loki gives no count that shows the selector is alive. A source that sets `empty_is_quiet: true` can answer quiet when it proves the selector alive another way:
+
+1. The window returns no entry (and, with `contains`, the same-window check above found none).
+2. The source sends one more request for the same selector, without line filters, `limit=1`, over the `quiet_lookback` that ends where the window ends (`[To - quiet_lookback, To)`).
+3. An entry there: the empty window is quiet (`ok`, no events, `IndexAlive`, exit 0). No entry: `no_records`, as before, because a selector with nothing in the lookback is dead or mistyped and is never clean. A failed request is `unavailable`, never quiet.
+
+The lookback ends at the window's end, so a backfill of an old day checks the days before that day, not today. Choose a `quiet_lookback` longer than the longest gap a live selector can have: a stream that is quiet for two days with a `24h` lookback reads as dead. Lines the mapper refuses (`unparsable`) are not a quiet window; they still end `no_records`. The detector's own `empty_is_quiet: true` is also needed for the detector to read an empty window as quiet; the source key only makes that safe to accept.
+
+```yaml
+sources:
+  - type: loki
+    url: https://loki.example.com
+    selector: {app: ingress-nginx}
+    contains: ["login"]
+    contains_fold: true       # also matches LOGIN and Login
+    empty_is_quiet: true
+    quiet_lookback: 48h
+detectors:
+  - type: authspike
+    key_field: client_ip
+    status_field: status
+    empty_is_quiet: true
+```
 
 `jb doctor` lists the source with what leaves the machine: the query (selector, filters, window) and the token, to the host.

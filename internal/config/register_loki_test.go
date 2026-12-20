@@ -89,39 +89,44 @@ func TestLokiRefusals(t *testing.T) {
 		extra string
 		want  string
 	}{
-		"uid outside the list":   {map[string]string{"uids": "datasource_uids: [other]"}, "", "not in datasource_uids"},
-		"proxy without a list":   {map[string]string{"uids": ""}, "", "datasource_uids is required"},
-		"list without a uid":     {map[string]string{"url": "https://loki.example.com", "token": ""}, "", "guard nothing"},
-		"proxy without a token":  {map[string]string{"token": ""}, "", "needs token_env"},
-		"two uids in the url":    {map[string]string{"url": "https://g.example.com/api/datasources/proxy/uid/abc123/api/datasources/proxy/uid/x"}, "", "exactly one"},
-		"dotdot in the url":      {map[string]string{"url": "https://g.example.com/api/datasources/proxy/uid/abc123/../x"}, "", "'..'"},
-		"http non loopback":      {map[string]string{"url": "http://loki.example.com", "token": "", "uids": ""}, "", "https"},
-		"userinfo":               {map[string]string{"url": "https://u:p@loki.example.com", "token": "", "uids": ""}, "", "credentials"},
-		"query string":           {map[string]string{"url": "https://loki.example.com?x=1", "token": "", "uids": ""}, "", "query string"},
-		"pasted token":           {map[string]string{"token": "token_env: glsa_abc123"}, "", "never the token"},
-		"no selector":            {map[string]string{"sel": ""}, "", "selector needs"},
-		"bad label name":         {map[string]string{"sel": `selector: {"a-b": x}`}, "", "label name"},
-		"empty selector value":   {map[string]string{"sel": `selector: {app: ""}`}, "", "selector.app"},
-		"control in value":       {map[string]string{"sel": `selector: {app: "a\nb"}`}, "", "control"},
-		"too many contains":      {nil, "    contains: [a,b,c,d,e,f,g,h,i]\n", "at most 8"},
-		"empty contains":         {nil, "    contains: []\n", "empty list"},
-		"control in contains":    {nil, "    contains: [\"a\\u0007\"]\n", "control"},
-		"multi tenant":           {nil, "    tenant: a|b\n", "multi-tenant"},
-		"page size too big":      {nil, "    page_size: 5001\n", "page_size"},
-		"unknown key":            {nil, "    logql: '{a=~\".+\"}'\n", "logql"},
-		"unknown mapper":         {nil, "    mapper: nope\n", "unknown mapper"},
-		"mapper_config on plain": {nil, "    mapper_config: {a: 1}\n", "mapper_config"},
-		"bad name":               {nil, "    name: Has/Slash\n", "name must match"},
-		"uid not a uid":          {map[string]string{"uids": "datasource_uids: [\"a b\"]"}, "", "data source UID"},
-		"regex alone":            {map[string]string{"sel": `selector_regex: {pod: "ext-.*"}`}, "", "selector_regex alone is refused"},
-		"bad regex":              {nil, "    selector_regex: {pod: \"ext-(\"}\n", "RE2"},
-		"lookahead is not RE2":   {nil, "    selector_regex: {pod: \"(?=x)y\"}\n", "RE2"},
-		"regex too long":         {nil, "    selector_regex: {pod: \"" + strings.Repeat("a", 513) + "\"}\n", "1-512"},
-		"empty regex":            {nil, "    selector_regex: {pod: \"\"}\n", "selector_regex.pod"},
-		"regex bad name":         {nil, "    selector_regex: {\"a-b\": x}\n", "label name"},
-		"regex control char":     {nil, "    selector_regex: {pod: \"a\\nb\"}\n", "control"},
-		"label in both":          {nil, "    selector_regex: {app: \"x.*\"}\n", "one matcher per label"},
-		"too many matchers":      {nil, "    selector_regex: {a1: x, a2: x, a3: x, a4: x, a5: x, a6: x, a7: x, a8: x}\n", "at most 8"},
+		"uid outside the list":    {map[string]string{"uids": "datasource_uids: [other]"}, "", "not in datasource_uids"},
+		"proxy without a list":    {map[string]string{"uids": ""}, "", "datasource_uids is required"},
+		"list without a uid":      {map[string]string{"url": "https://loki.example.com", "token": ""}, "", "guard nothing"},
+		"proxy without a token":   {map[string]string{"token": ""}, "", "needs token_env"},
+		"two uids in the url":     {map[string]string{"url": "https://g.example.com/api/datasources/proxy/uid/abc123/api/datasources/proxy/uid/x"}, "", "exactly one"},
+		"dotdot in the url":       {map[string]string{"url": "https://g.example.com/api/datasources/proxy/uid/abc123/../x"}, "", "'..'"},
+		"http non loopback":       {map[string]string{"url": "http://loki.example.com", "token": "", "uids": ""}, "", "https"},
+		"userinfo":                {map[string]string{"url": "https://u:p@loki.example.com", "token": "", "uids": ""}, "", "credentials"},
+		"query string":            {map[string]string{"url": "https://loki.example.com?x=1", "token": "", "uids": ""}, "", "query string"},
+		"pasted token":            {map[string]string{"token": "token_env: glsa_abc123"}, "", "never the token"},
+		"no selector":             {map[string]string{"sel": ""}, "", "selector needs"},
+		"bad label name":          {map[string]string{"sel": `selector: {"a-b": x}`}, "", "label name"},
+		"empty selector value":    {map[string]string{"sel": `selector: {app: ""}`}, "", "selector.app"},
+		"control in value":        {map[string]string{"sel": `selector: {app: "a\nb"}`}, "", "control"},
+		"too many contains":       {nil, "    contains: [a,b,c,d,e,f,g,h,i]\n", "at most 8"},
+		"empty contains":          {nil, "    contains: []\n", "empty list"},
+		"control in contains":     {nil, "    contains: [\"a\\u0007\"]\n", "control"},
+		"multi tenant":            {nil, "    tenant: a|b\n", "multi-tenant"},
+		"page size too big":       {nil, "    page_size: 5001\n", "page_size"},
+		"unknown key":             {nil, "    logql: '{a=~\".+\"}'\n", "logql"},
+		"unknown mapper":          {nil, "    mapper: nope\n", "unknown mapper"},
+		"mapper_config on plain":  {nil, "    mapper_config: {a: 1}\n", "mapper_config"},
+		"bad name":                {nil, "    name: Has/Slash\n", "name must match"},
+		"uid not a uid":           {map[string]string{"uids": "datasource_uids: [\"a b\"]"}, "", "data source UID"},
+		"regex alone":             {map[string]string{"sel": `selector_regex: {pod: "ext-.*"}`}, "", "selector_regex alone is refused"},
+		"bad regex":               {nil, "    selector_regex: {pod: \"ext-(\"}\n", "RE2"},
+		"lookahead is not RE2":    {nil, "    selector_regex: {pod: \"(?=x)y\"}\n", "RE2"},
+		"regex too long":          {nil, "    selector_regex: {pod: \"" + strings.Repeat("a", 513) + "\"}\n", "1-512"},
+		"empty regex":             {nil, "    selector_regex: {pod: \"\"}\n", "selector_regex.pod"},
+		"regex bad name":          {nil, "    selector_regex: {\"a-b\": x}\n", "label name"},
+		"regex control char":      {nil, "    selector_regex: {pod: \"a\\nb\"}\n", "control"},
+		"label in both":           {nil, "    selector_regex: {app: \"x.*\"}\n", "one matcher per label"},
+		"lookback without opt in": {nil, "    quiet_lookback: 24h\n", "quiet_lookback needs empty_is_quiet"},
+		"lookback not a duration": {nil, "    empty_is_quiet: true\n    quiet_lookback: soon\n", "quiet_lookback"},
+		"lookback too short":      {nil, "    empty_is_quiet: true\n    quiet_lookback: 30s\n", "quiet_lookback"},
+		"lookback too long":       {nil, "    empty_is_quiet: true\n    quiet_lookback: 8d\n", "quiet_lookback"},
+		"fold without contains":   {nil, "    contains_fold: true\n", "contains_fold needs contains"},
+		"too many matchers":       {nil, "    selector_regex: {a1: x, a2: x, a3: x, a4: x, a5: x, a6: x, a7: x, a8: x}\n", "at most 8"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -315,5 +320,59 @@ func TestLokiTwoSourcesWithDifferentRegexesDoNotShareALabel(t *testing.T) {
 	rb, _ := b.Build(envOf(nil))
 	if ra.Sources[0].Name() == rb.Sources[0].Name() {
 		t.Fatalf("same label %q", ra.Sources[0].Name())
+	}
+}
+
+const lokiQuietDetector = "detectors:\n  - type: authspike\n    key_field: client_ip\n    status_field: status\n    empty_is_quiet: true\nstore:\n  path: /tmp/jb-test.duckdb\n"
+
+func TestLokiQuietAndFoldKeysReachTheSource(t *testing.T) {
+	body := "    url: http://127.0.0.1:3100\n    selector: {app: x}\n    contains: [Login]\n    contains_fold: true\n    empty_is_quiet: true\n    quiet_lookback: 2d\n"
+	f, err := Parse([]byte(lokiHead + body + lokiQuietDetector))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := f.Build(envOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := rt.Sources[0].(*loki.Source)
+	if !src.FoldContains || !src.EmptyIsQuiet || src.QuietLookback != 48*time.Hour {
+		t.Fatalf("fold %v quiet %v lookback %v", src.FoldContains, src.EmptyIsQuiet, src.QuietLookback)
+	}
+	// Defaults: nothing on, zero lookback (the adapter applies its own default).
+	f, err = Parse([]byte(lokiCfg("    url: http://127.0.0.1:3100\n    selector: {app: x}\n")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err = f.Build(envOf(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src = rt.Sources[0].(*loki.Source)
+	if src.FoldContains || src.EmptyIsQuiet || src.QuietLookback != 0 {
+		t.Fatalf("defaults changed: %+v", src)
+	}
+}
+
+// A detector's empty_is_quiet is accepted over a loki source that opted in, and refused,
+// naming the source and the key, over one that did not.
+func TestLokiDetectorEmptyIsQuietNeedsTheSourceOptIn(t *testing.T) {
+	base := "    url: https://loki.example.com\n    name: lk\n    selector: {app: x}\n"
+	if _, err := Parse([]byte(lokiHead + base + "    empty_is_quiet: true\n" + lokiQuietDetector)); err != nil {
+		t.Fatalf("opted in: %v", err)
+	}
+	_, err := Parse([]byte(lokiHead + base + lokiQuietDetector))
+	if err == nil || !strings.Contains(err.Error(), `"lk"`) || !strings.Contains(err.Error(), "empty_is_quiet: true") {
+		t.Fatalf("not opted in: %v", err)
+	}
+}
+
+// The opt-in does not lift the refusal of newkey history: that needs a count.
+func TestLokiHistoryStaysRefusedWithQuietOptIn(t *testing.T) {
+	src := "    url: https://loki.example.com\n    name: lk\n    selector: {app: x}\n    empty_is_quiet: true\n"
+	det := "  - type: newkey\n    key_field: client_ip\n    path_field: path\n    sensitive_paths: [/admin/]\n    min_hits: 3\n    empty_is_quiet: true\n    history: {lookback: 168h, min_events: 50, max_candidates: 50}\n"
+	_, err := Parse([]byte(lokiHead + src + "detectors:\n" + det + "store:\n  path: /tmp/jb-test.duckdb\n"))
+	if err == nil || !strings.Contains(err.Error(), `"lk"`) || !strings.Contains(err.Error(), "history") {
+		t.Fatalf("err = %v", err)
 	}
 }

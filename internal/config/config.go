@@ -627,8 +627,10 @@ func (f *File) readsSources(d DetectorEntry) []int {
 type quietCapable interface{ needsFilteredSources() bool }
 
 // checkQuietNeedsFilters refuses empty_is_quiet unless every source the detector reads
-// (its `sources:`, else all of them) is a kibana source with a filter. A filtered source proves its index alive before it returns an empty
-// window; an unfiltered one cannot, and for it an empty window means a broken source.
+// (its `sources:`, else all of them) is a kibana source with a filter, or a loki source
+// that opted in with empty_is_quiet: true. A filtered kibana source proves its index alive
+// before it returns an empty window; an unfiltered one cannot, and for it an empty window
+// means a broken source. A loki source proves its selector alive in a lookback window.
 func (f *File) checkQuietNeedsFilters() error {
 	for di, d := range f.Detectors {
 		q, ok := d.spec.(quietCapable)
@@ -637,8 +639,11 @@ func (f *File) checkQuietNeedsFilters() error {
 		}
 		for _, si := range f.readsSources(d) {
 			s := f.Sources[si]
+			if ls, ok := s.spec.(lokiSpec); ok && ls.EmptyIsQuiet {
+				continue
+			}
 			if ks, ok := s.spec.(kibanaSpec); !ok || len(ks.Filter) == 0 {
-				return fmt.Errorf("detectors[%d] (%s): empty_is_quiet needs every source it reads to be a kibana source with a filter; source %q (sources[%d], %s) has none, so an empty window there would read as quiet instead of broken%s",
+				return fmt.Errorf("detectors[%d] (%s): empty_is_quiet needs every source it reads to be a kibana source with a filter, or a loki source with empty_is_quiet: true; source %q (sources[%d], %s) has none, so an empty window there would read as quiet instead of broken%s",
 					di, d.Type, s.spec.describe().Name, si, s.Type, scopeHint(d))
 			}
 		}
