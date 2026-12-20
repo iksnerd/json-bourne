@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.13.3] - 2026-12-20
+
 ### Added
 - Three keys on a `loki` source, both opt-in, so a Loki hunt can answer what a Kibana one does. `empty_is_quiet: true` lets an empty window be quiet (complete, exit 0) when the same selector, without line filters, returned an entry in a lookback ending at the window's end (`quiet_lookback`, default `24h`, `1m` to `7d`, needs `empty_is_quiet`); with no entry in the lookback the window stays `no_records` (a dead selector is never clean) and a failed request is `unavailable`. A detector's `empty_is_quiet` is now accepted over a `loki` source that sets the key and refused, naming the source, over one that does not; a `newkey` `history` block is still refused for Loki. `contains_fold: true` writes each `contains` phrase as the RE2 line filter `|~ "(?i)<phrase>"` (the phrase through `regexp.QuoteMeta`, then LogQL quoting) so matching ignores letter case, as Kibana's `match_phrase` does; phrases are still ANDed, the default stays the case-sensitive substring, and it needs `contains`. Three new config keys, no change to the `jb` or `sdk` API surface, the store schema, the plugin wire or the MCP tools. Documented in `docs/config/loki.md` and RFC 0020; the query-builder fuzz target covers the folded filter.
 
