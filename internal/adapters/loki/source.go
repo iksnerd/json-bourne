@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,6 +22,9 @@ import (
 const (
 	// DefaultPageSize is used when Source.PageSize is zero.
 	DefaultPageSize = 1000
+	// DefaultQuietLookback is the span before a window's end in which the selector must
+	// have returned an entry for an empty window to be quiet.
+	DefaultQuietLookback = 24 * time.Hour
 )
 
 // ErrUnparsable is returned (wrapped) by a Mapper for a line that is not in the format
@@ -59,6 +63,12 @@ type Source struct {
 	Map           Mapper           // defaults to DefaultMap
 	Batch         core.BatchMapper // when set, replaces Map (an out-of-process plugin mapper)
 	PageSize      int              // defaults to DefaultPageSize
+	// FoldContains writes each Contains phrase as a case-insensitive regex line filter.
+	FoldContains bool
+	// EmptyIsQuiet makes an empty window a quiet answer when the selector returned an
+	// entry in the QuietLookback before the window's end. Zero QuietLookback means DefaultQuietLookback.
+	EmptyIsQuiet  bool
+	QuietLookback time.Duration
 
 	mu    sync.Mutex
 	stats Stats
@@ -164,6 +174,15 @@ func quote(v string) string {
 // must be valid (the config checks them); values, regexes and filter text are quoted, so
 // none can end its string.
 func BuildQuery(sel, selRe map[string]string, contains []string) string {
+	return BuildQueryFold(sel, selRe, contains, false)
+}
+
+// BuildQueryFold is BuildQuery with an option to fold case. With fold, each phrase is
+// written as the RE2 line filter |~ "(?i)<phrase>": the phrase goes through
+// regexp.QuoteMeta first, so it stays a literal, and then through quote like every other
+// value, so a backslash or a double quote in it (or one QuoteMeta added) cannot end the
+// LogQL string. Every phrase is still its own filter, so they are ANDed as before.
+func BuildQueryFold(sel, selRe map[string]string, contains []string, fold bool) string {
 	var b strings.Builder
 	b.WriteByte('{')
 	first := true
@@ -182,7 +201,11 @@ func BuildQuery(sel, selRe map[string]string, contains []string) string {
 	}
 	b.WriteByte('}')
 	for _, c := range contains {
-		b.WriteString(" |= " + quote(c))
+		if fold {
+			b.WriteString(" |~ " + quote("(?i)"+regexp.QuoteMeta(c)))
+		} else {
+			b.WriteString(" |= " + quote(c))
+		}
 	}
 	return b.String()
 }
@@ -248,7 +271,7 @@ func (s *Source) Fetch(ctx context.Context, w core.Window) iter.Seq2[core.Event,
 			size = DefaultPageSize
 		}
 		size = min(size, MaxPageSize)
-		logql := BuildQuery(s.Selector, s.SelectorRegex, s.Contains)
+		logql := BuildQueryFold(s.Selector, s.SelectorRegex, s.Contains, s.FoldContains)
 		fromNs, toNs := w.From.UnixNano(), w.To.UnixNano()
 
 		seen := map[string]struct{}{}
@@ -371,6 +394,26 @@ func (s *Source) Fetch(ctx context.Context, w core.Window) iter.Seq2[core.Event,
 			probe, err := s.Client.queryRange(ctx, BuildQuery(s.Selector, s.SelectorRegex, nil), fromNs, toNs, 1)
 			if err != nil {
 				yield(core.Event{}, fmt.Errorf("loki: liveness probe for an empty filtered window: %w", err))
+				return
+			}
+			if len(probe) > 0 {
+				st.Probed = true
+				s.setStats(st)
+				return
+			}
+		}
+		if st.Fetched == 0 && s.EmptyIsQuiet {
+			// Opted in: an empty window is quiet only if the same selector (no line
+			// filter) returned an entry in the lookback that ends where the window ends.
+			// A failed probe is an error; a selector with nothing in the lookback is dead
+			// and falls through to no_records.
+			look := s.QuietLookback
+			if look <= 0 {
+				look = DefaultQuietLookback
+			}
+			probe, err := s.Client.queryRange(ctx, BuildQuery(s.Selector, s.SelectorRegex, nil), toNs-look.Nanoseconds(), toNs, 1)
+			if err != nil {
+				yield(core.Event{}, fmt.Errorf("loki: liveness probe over the last %s for an empty window: %w", look, err))
 				return
 			}
 			if len(probe) > 0 {

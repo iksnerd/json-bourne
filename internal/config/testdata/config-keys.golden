@@ -51,11 +51,14 @@ time_field	string
 url	string
 ## source type: loki
 contains	[]string
+contains_fold	bool
 datasource_uids	[]string
+empty_is_quiet	bool
 mapper	string
 mapper_config	map[string]interface {}
 name	string
 page_size	int
+quiet_lookback	string
 selector	map[string]string
 selector_regex	map[string]string
 tenant	string

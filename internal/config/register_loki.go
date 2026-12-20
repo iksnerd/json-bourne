@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -42,18 +43,32 @@ type lokiSpec struct {
 	SelectorRegex map[string]string `yaml:"selector_regex"`
 	// Contains are line filters; every string must appear in the line (AND).
 	Contains []string `yaml:"contains"`
-	Mapper   string   `yaml:"mapper"`
+	// ContainsFold makes every contains phrase match in any letter case: each is sent as
+	// the RE2 line filter |~ "(?i)<phrase>" with the phrase quoted as a literal. Default
+	// false: a case-sensitive substring. Needs contains.
+	ContainsFold bool `yaml:"contains_fold"`
+	// EmptyIsQuiet opts this source in to a quiet answer: a window with no entry is quiet
+	// (complete, exit 0) when the same selector returned an entry in the QuietLookback
+	// that ends where the window ends; with none it stays no_records. A detector's own
+	// empty_is_quiet is accepted over a loki source only when this is true.
+	EmptyIsQuiet bool `yaml:"empty_is_quiet"`
+	// QuietLookback is how far back the liveness check looks: 1m to 7d, "24h" when empty.
+	// Needs empty_is_quiet.
+	QuietLookback string `yaml:"quiet_lookback"`
+	Mapper        string `yaml:"mapper"`
 	// MapperConfig is handed to a mapper that takes one, as for kibana.
 	MapperConfig map[string]any `yaml:"mapper_config"`
 	PageSize     int            `yaml:"page_size"`
 }
 
 const (
-	maxSelector     = 8
-	maxSelectorText = 512
-	maxContains     = 8
-	maxContainsText = 256
-	maxDatasources  = 16
+	maxSelector      = 8
+	maxSelectorText  = 512
+	maxContains      = 8
+	maxContainsText  = 256
+	maxDatasources   = 16
+	minQuietLookback = time.Minute
+	maxQuietLookback = 7 * 24 * time.Hour
 )
 
 var (
@@ -142,6 +157,12 @@ func (s lokiSpec) validate() error {
 			return err
 		}
 	}
+	if s.ContainsFold && len(s.Contains) == 0 {
+		return errors.New("contains_fold needs contains: with no line filter there is nothing to fold")
+	}
+	if _, err := s.quietLookback(); err != nil {
+		return err
+	}
 	if s.Tenant != "" && !lokiTenant.MatchString(s.Tenant) {
 		return errors.New("tenant must be one tenant id of letters, digits and !_.*'()- (the a|b multi-tenant form is not supported)")
 	}
@@ -166,6 +187,25 @@ func (s lokiSpec) validate() error {
 		return errors.New("url must carry no query string and no fragment")
 	}
 	return s.validateDatasources()
+}
+
+// quietLookback reads quiet_lookback: zero when unset (the adapter's default applies),
+// else 1m to 7d. It is an error to set it without empty_is_quiet.
+func (s lokiSpec) quietLookback() (time.Duration, error) {
+	if s.QuietLookback == "" {
+		return 0, nil
+	}
+	if !s.EmptyIsQuiet {
+		return 0, errors.New("quiet_lookback needs empty_is_quiet: true on this source; it sets how far back the liveness check looks")
+	}
+	d, err := ParseAge(s.QuietLookback)
+	if err != nil {
+		return 0, fmt.Errorf("quiet_lookback: %v", err)
+	}
+	if d < minQuietLookback || d > maxQuietLookback {
+		return 0, fmt.Errorf("quiet_lookback %s outside %s..%s", s.QuietLookback, minQuietLookback, maxQuietLookback)
+	}
+	return d, nil
 }
 
 // validateDatasources is the scope stop at load: the data source UID the url names must be
@@ -217,7 +257,10 @@ func (s lokiSpec) build(env Env) (core.Source, error) {
 		SelectorRegex: s.SelectorRegex,
 		Contains:      s.Contains,
 		PageSize:      s.PageSize,
+		FoldContains:  s.ContainsFold,
+		EmptyIsQuiet:  s.EmptyIsQuiet,
 	}
+	src.QuietLookback, _ = s.quietLookback() // validated at load
 	m, batch, err := buildMapper(s.Mapper, s.MapperConfig, env)
 	if err != nil {
 		return nil, err
@@ -261,6 +304,15 @@ func (s lokiSpec) describeSource() SourceDescription {
 	}
 	if len(s.Contains) > 0 {
 		opts["contains"] = slices.Clone(s.Contains)
+	}
+	if s.ContainsFold {
+		opts["contains_fold"] = true
+	}
+	if s.EmptyIsQuiet {
+		opts["empty_is_quiet"] = true
+		if s.QuietLookback != "" {
+			opts["quiet_lookback"] = s.QuietLookback
+		}
 	}
 	if s.Tenant != "" {
 		opts["tenant"] = s.Tenant

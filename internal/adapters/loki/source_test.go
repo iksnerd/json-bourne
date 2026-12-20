@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -57,9 +58,13 @@ func (f *fakeLoki) serve() *httptest.Server {
 		if i := strings.Index(q.Get("query"), "|= \""); i >= 0 {
 			contains = strings.Trim(q.Get("query")[i+4:], `"`)
 		}
+		var res []*regexp.Regexp
+		for _, m := range regexp.MustCompile(`\|~ "((?:[^"\\]|\\.)*)"`).FindAllStringSubmatch(q.Get("query"), -1) {
+			res = append(res, regexp.MustCompile(strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(m[1])))
+		}
 		var in []fakeEntry
 		for _, e := range f.entries {
-			if e.ts >= start && e.ts < end && strings.Contains(e.line, contains) {
+			if e.ts >= start && e.ts < end && strings.Contains(e.line, contains) && matchAll(res, e.line) {
 				in = append(in, e)
 			}
 		}
@@ -88,6 +93,15 @@ func (f *fakeLoki) serve() *httptest.Server {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(map[string]any{"status": "success", "data": map[string]any{"resultType": "streams", "result": result}})
 	}))
+}
+
+func matchAll(res []*regexp.Regexp, line string) bool {
+	for _, re := range res {
+		if !re.MatchString(line) {
+			return false
+		}
+	}
+	return true
 }
 
 var t0 = time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
@@ -681,6 +695,21 @@ func FuzzBuildQueryNeverEscapesTheString(f *testing.F) {
 		if got != v || i != len(full) {
 			t.Fatalf("filter read back as %q (end %d of %d), want %q", got, i, len(full), v)
 		}
+		// Folded: the filter is one string that reads back as (?i) and the quoted phrase,
+		// compiles, and matches the phrase itself.
+		fold := BuildQueryFold(map[string]string{"a": "x"}, nil, []string{v}, true)
+		j := strings.Index(fold, "} |~ ")
+		if j < 0 {
+			t.Fatalf("no regex filter in %q", fold)
+		}
+		got, end2 := unquoteLogQL(t, fold, j+5)
+		if end2 != len(fold) || got != "(?i)"+regexp.QuoteMeta(v) {
+			t.Fatalf("folded filter read back as %q (end %d of %d), want %q", got, end2, len(fold), "(?i)"+regexp.QuoteMeta(v))
+		}
+		re, err := regexp.Compile(got)
+		if err != nil || !re.MatchString(v) {
+			t.Fatalf("folded filter %q: err %v, does not match its own phrase %q", got, err, v)
+		}
 	})
 }
 
@@ -701,5 +730,229 @@ func TestDatasourceUID(t *testing.T) {
 		if _, _, err := DatasourceUID(bad); err == nil {
 			t.Errorf("%s accepted", bad)
 		}
+	}
+}
+
+// lookbackEntry is one line `ago` before t0+1h, the end of the window the quiet tests use.
+func lookbackEntry(ago time.Duration) fakeEntry {
+	return fakeEntry{labels: map[string]string{"app": "ingress"}, ts: t0.Add(time.Hour - ago).UnixNano(), line: "hello"}
+}
+
+func quietSource(url string, mod func(*Source)) *Source {
+	return newSource(url, func(s *Source) {
+		s.EmptyIsQuiet = true
+		if mod != nil {
+			mod(s)
+		}
+	})
+}
+
+// Opted in, an empty window whose selector had an entry in the lookback is quiet: no
+// error, no events, Probed. The probe is the same selector, limit 1, ending at the window's end.
+func TestQuietLiveSelectorIsQuiet(t *testing.T) {
+	// The only entry is 3 h before the window's end: inside the 24 h default, outside the window [t0, t0+1h)?
+	// It sits at t0-2h, so the window itself is empty.
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(3 * time.Hour)}}
+	srv := f.serve()
+	defer srv.Close()
+	s := quietSource(srv.URL, nil)
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 0 || !s.Liveness().Probed {
+		t.Fatalf("err %v events %d liveness %+v", err, len(evs), s.Liveness())
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) != 2 {
+		t.Fatalf("%d requests, want the window and one probe", len(f.requests))
+	}
+	q := f.requests[1].URL.Query()
+	wantStart := strconv.FormatInt(t0.Add(time.Hour-DefaultQuietLookback).UnixNano(), 10)
+	if q.Get("limit") != "1" || q.Get("start") != wantStart || q.Get("end") != strconv.FormatInt(t0.Add(time.Hour).UnixNano(), 10) || q.Get("query") != `{app="ingress"}` {
+		t.Fatalf("probe %v", q)
+	}
+}
+
+// The selector is dead: nothing in the lookback. Never clean.
+func TestQuietDeadSelectorStaysNoRecords(t *testing.T) {
+	// One entry 25 h before the window's end: outside the 24 h lookback, so it must not count.
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(25 * time.Hour)}}
+	srv := f.serve()
+	defer srv.Close()
+	s := quietSource(srv.URL, nil)
+	_, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) || s.Liveness().Probed {
+		t.Fatalf("err %v liveness %+v", err, s.Liveness())
+	}
+	// And one at 23 h: inside, quiet.
+	f2 := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(23 * time.Hour)}}
+	srv2 := f2.serve()
+	defer srv2.Close()
+	if _, err := drain(quietSource(srv2.URL, nil), win(t0, t0.Add(time.Hour))); err != nil {
+		t.Fatalf("23 h inside the lookback: %v", err)
+	}
+}
+
+func TestQuietLookbackIsConfigurable(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(3 * time.Hour)}}
+	srv := f.serve()
+	defer srv.Close()
+	_, err := drain(quietSource(srv.URL, func(s *Source) { s.QuietLookback = 2 * time.Hour }), win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) {
+		t.Fatalf("a 2 h lookback saw an entry from 3 h ago: %v", err)
+	}
+	_, err = drain(quietSource(srv.URL, func(s *Source) { s.QuietLookback = 4 * time.Hour }), win(t0, t0.Add(time.Hour)))
+	if err != nil {
+		t.Fatalf("a 4 h lookback: %v", err)
+	}
+}
+
+// A probe that fails is an error that is not an empty answer.
+func TestQuietFailedLivenessIsAnErrorNotQuiet(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(3 * time.Hour)}}
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Query().Get("limit") == "1" {
+			w.WriteHeader(500)
+			return true
+		}
+		return false
+	}
+	srv := f.serve()
+	defer srv.Close()
+	s := quietSource(srv.URL, nil)
+	_, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrSourceUnavailable) || errors.Is(err, core.ErrNoRecords) || s.Liveness().Probed {
+		t.Fatalf("err %v liveness %+v", err, s.Liveness())
+	}
+}
+
+// Without the opt-in a live selector with an empty window is still no_records, and no probe is sent.
+func TestQuietIsOffByDefault(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(3 * time.Hour)}}
+	srv := f.serve()
+	defer srv.Close()
+	_, err := drain(newSource(srv.URL, nil), win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) || len(f.requests) != 1 {
+		t.Fatalf("err %v, %d requests", err, len(f.requests))
+	}
+}
+
+// Entries in the window are returned as events and nothing is probed.
+func TestQuietDoesNotProbeWhenThereAreEntries(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(30 * time.Minute)}}
+	srv := f.serve()
+	defer srv.Close()
+	evs, err := drain(quietSource(srv.URL, nil), win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 1 || len(f.requests) != 1 {
+		t.Fatalf("err %v events %d requests %d", err, len(evs), len(f.requests))
+	}
+}
+
+// Lines the mapper refuses are a mapper problem, not a quiet window.
+func TestQuietDoesNotHideUnparsableLines(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(30 * time.Minute)}}
+	srv := f.serve()
+	defer srv.Close()
+	s := quietSource(srv.URL, func(s *Source) {
+		s.Map = func(map[string]any) (core.Event, error) { return core.Event{}, ErrUnparsable }
+	})
+	_, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if !errors.Is(err, core.ErrNoRecords) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// With a line filter the same-window probe runs first; if it finds nothing, the lookback decides.
+func TestQuietWithContainsFallsBackToTheLookback(t *testing.T) {
+	f := &fakeLoki{t: t, entries: []fakeEntry{lookbackEntry(3 * time.Hour)}}
+	srv := f.serve()
+	defer srv.Close()
+	s := quietSource(srv.URL, func(s *Source) { s.Contains = []string{"/login"} })
+	evs, err := drain(s, win(t0, t0.Add(time.Hour)))
+	if err != nil || len(evs) != 0 || !s.Liveness().Probed || len(f.requests) != 3 {
+		t.Fatalf("err %v events %d liveness %+v requests %d", err, len(evs), s.Liveness(), len(f.requests))
+	}
+}
+
+// Hand-written expectations: the phrase is quoted for RE2, then quoted for LogQL, so a
+// metacharacter, a backslash and a double quote each survive both layers.
+func TestBuildQueryFoldCorpus(t *testing.T) {
+	for _, c := range []struct{ phrase, want string }{
+		{`/login`, `"(?i)/login"`},
+		{`say "hi"`, `"(?i)say \"hi\""`},
+		{`a\b`, `"(?i)a\\\\b"`},
+		{`a.b`, `"(?i)a\\.b"`},
+		{`x+y?(z)[w]{1}|^$*`, `"(?i)x\\+y\\?\\(z\\)\\[w\\]\\{1\\}\\|\\^\\$\\*"`},
+		{`end"\`, `"(?i)end\"\\\\"`},
+	} {
+		got := BuildQueryFold(map[string]string{"app": "x"}, nil, []string{c.phrase}, true)
+		want := `{app="x"} |~ ` + c.want
+		if got != want {
+			t.Errorf("phrase %q:\n got  %s\n want %s", c.phrase, got, want)
+		}
+	}
+}
+
+// The semantics, not only the text: what the filter's regex accepts is the phrase in any
+// case and nothing else, for phrases full of metacharacters.
+func TestBuildQueryFoldMatchesAnyCaseOfTheLiteralPhrase(t *testing.T) {
+	for _, phrase := range []string{`/Login`, `say "Hi"`, `a\b`, `a.b`, `x+y?(z)[w]{1}|^$*`, `end"\`, `a|b`} {
+		q := BuildQueryFold(map[string]string{"app": "x"}, nil, []string{phrase}, true)
+		i := strings.Index(q, `|~ `)
+		lit, end := unquoteLogQL(t, q, i+3)
+		if end != len(q) {
+			t.Fatalf("%q: trailing text in %s", phrase, q)
+		}
+		re, err := regexp.Compile(lit)
+		if err != nil {
+			t.Fatalf("%q: %v", phrase, err)
+		}
+		for _, in := range []string{phrase, strings.ToUpper(phrase), strings.ToLower(phrase), "xx" + phrase + "yy"} {
+			if !re.MatchString(in) {
+				t.Errorf("%q: regex %q does not match %q", phrase, lit, in)
+			}
+		}
+		for _, in := range []string{"", "zzz", strings.ReplaceAll(phrase, "a", "q")} {
+			if in != phrase && re.MatchString(in) {
+				t.Errorf("%q: regex %q wrongly matches %q", phrase, lit, in)
+			}
+		}
+	}
+}
+
+func TestBuildQueryFoldAndsEveryPhrase(t *testing.T) {
+	got := BuildQueryFold(map[string]string{"app": "x"}, map[string]string{"pod": "p-.*"}, []string{"/login", "Fail"}, true)
+	want := `{app="x",pod=~"p-.*"} |~ "(?i)/login" |~ "(?i)Fail"`
+	if got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestBuildQueryFoldOffIsTheSubstringFilter(t *testing.T) {
+	got := BuildQueryFold(map[string]string{"app": "x"}, nil, []string{"/login", "Fail"}, false)
+	if got != `{app="x"} |= "/login" |= "Fail"` || got != BuildQuery(map[string]string{"app": "x"}, nil, []string{"/login", "Fail"}) {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// End to end through Fetch: the folded source reads a differently cased line, and every
+// phrase still has to match; the default source reads neither.
+func TestFoldFetchMatchesOtherCasesAndStillAnds(t *testing.T) {
+	lab := map[string]string{"app": "ingress"}
+	f := &fakeLoki{t: t, entries: []fakeEntry{
+		{labels: lab, ts: t0.UnixNano() + 1, line: "POST /LOGIN failed"},
+		{labels: lab, ts: t0.UnixNano() + 2, line: "POST /login ok"},
+		{labels: lab, ts: t0.UnixNano() + 3, line: "GET /LoGiN FAILED"},
+	}}
+	srv := f.serve()
+	defer srv.Close()
+	w := win(t0, t0.Add(time.Hour))
+	evs, err := drain(newSource(srv.URL, func(s *Source) { s.Contains = []string{"/login", "failed"}; s.FoldContains = true }), w)
+	if err != nil || len(evs) != 2 {
+		t.Fatalf("folded: err %v events %d", err, len(evs))
+	}
+	// Default is a case-sensitive substring: no line holds both lowercase phrases, so
+	// nothing is returned (the empty answer is the same-window probe's).
+	if evs, err := drain(newSource(srv.URL, func(s *Source) { s.Contains = []string{"/login", "failed"} }), w); err != nil || len(evs) != 0 {
+		t.Fatalf("default: err %v events %d", err, len(evs))
 	}
 }
