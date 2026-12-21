@@ -4,6 +4,8 @@ All notable changes are listed here. The format follows [Keep a Changelog](https
 
 ## [Unreleased]
 
+## [0.13.4] - 2026-12-21
+
 ### Fixed
 - Reading a window of events from the DuckDB store is now linear in the window instead of quadratic. `Events` re-ran the whole dedupe (a join to `runs` and two window functions) for every 2,000-row page and, from the second page on, re-fingerprinted the whole window, so a window of N events cost about N^2/2000. It now computes the dedupe once into a connection-local scratch table and reads pages of it. Same events, order, dedupe winner and returners (checked on a 45,000-event fixture by digest, and by new characterisation tests of order, ties across page edges, winners, window edges, and change detection). On synthetic data a read of 600,000 distinct events went from 16.8 s to 1.3 s. The `store changed during the read` check keeps its error (`ErrEvidenceChanged`) and its trigger (the window's row count and identity hash differ), with one change in when it fires: the window is fingerprinted when the scratch table is built and once more after the last page is fetched, before that page is yielded, instead of after every page; a page that no longer matches its stored rows is still reported at once. A save that only adds rows to the window is therefore reported at the end of the read, not before the next page, so the events of earlier pages have already been yielded by then; every detector discards a read that ends in an error. No change to the `jb` or `sdk` API surface, flags, config, the store schema or the MCP tools.
 
