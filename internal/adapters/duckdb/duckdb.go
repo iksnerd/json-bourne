@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "github.com/duckdb/duckdb-go/v2"
@@ -710,22 +711,38 @@ func decodeObject(s sql.NullString) (map[string]any, error) {
 	return m, nil
 }
 
-// pageSize bounds how many events one Events query holds the connection for.
+// pageSize bounds how many events one Events page query holds the connection for.
 const pageSize = 2000
 
+// eventsSeq numbers the scratch tables of concurrent Events reads on one connection.
+var eventsSeq atomic.Uint64
+
 // Events streams the events with Time in [w.From, w.To), each distinct event once,
-// ordered by time, then run, then position in the run. It reads in keyset-paginated
-// pages. JSON numbers in Fields come back as float64.
+// ordered by time, then run, then position in the run. JSON numbers in Fields come back
+// as float64.
 //
-// Consistency. The store has one connection that a consumer may share with its own
-// queries while iterating, so a snapshot held for the whole iteration is not possible.
-// Instead the iterator fingerprints the window (row count and an xor of a hash of each
-// stored row's identity columns) when the first page is full, and again after every
-// later page. If the window changed in between (a save, prune, rename or compaction
-// committed), it yields core.ErrEvidenceChanged and stops, and the consumer must read
-// again; it never silently skips or repeats a row. A read that fits one page cannot
-// span writes and is not fingerprinted. A write that commits between the first page's
-// query and its fingerprint (microseconds) is not seen.
+// Reading. The dedupe runs once per read, not once per page: one statement computes the
+// winner of every identity in the window (a join to runs and two window functions over
+// the narrow key columns only) into a scratch table of positions numbered in output
+// order, and the iterator then reads pages of that table, joined back to events for raw
+// and fields. The cost is O(N log N) for N stored rows in the window. The store has one
+// connection that a consumer may share with its own queries while iterating, so no
+// result cursor is held open between pages and the scratch table is dropped when the
+// iterator returns, however it returns.
+//
+// Consistency. A snapshot held for the whole iteration is not possible, so the iterator
+// fingerprints the window (row count and an xor of a hash of each stored row's identity
+// columns) in the same transaction that builds the scratch table, and again when it has
+// fetched the last page, before that page is yielded. If the two differ (a save, prune,
+// rename or compaction committed in between), it yields core.ErrEvidenceChanged instead
+// of the last page and stops, and the consumer must read again. In between, each page's
+// rows are joined back to the scratch table on the stored row's whole identity (rowid,
+// run, position, time, digest); a page that comes back short because a row it names was
+// deleted or moved yields core.ErrEvidenceChanged at once. A save that only adds rows is
+// not seen until the last page. Events from a page that preceded the change have
+// already been yielded when it is reported: a consumer must discard a read that ends in
+// an error, as every detector does. A read that fits one page cannot span writes and is
+// not fingerprinted.
 //
 // Identity. Two stored rows are the same event when they agree on
 // (source, ts, kind, doc_sha256) and on their occurrence number within their own run.
@@ -744,34 +761,34 @@ const pageSize = 2000
 //   - Of rows with the same identity the latest run is returned: runs.created_at,
 //     then run_id, descending. Re-saving a run id replaces it and keeps created_at.
 //
-// The dedupe is computed in SQL (a row_number() window filtered with QUALIFY, see the
-// DuckDB docs on the QUALIFY clause) over the narrow key columns only; raw and fields
-// are read for the page's winners. Every group shares one ts, so a page that starts at
-// the previous page's last ts still sees whole groups.
+// The dedupe is a row_number() window filtered with QUALIFY (see the DuckDB docs on the
+// QUALIFY clause); raw and fields are read for each page's winners only.
 func (s *Store) Events(ctx context.Context, w core.Window) iter.Seq2[core.Event, error] {
 	return func(yield func(core.Event, error) bool) {
 		if !w.From.Before(w.To) {
 			return
 		}
-		var base windowPrint
-		var (
-			afterTS  string
-			afterRun string
-			afterSeq int64
-			first    = true
-		)
-		for {
-			evs, last, err := s.eventsPage(ctx, w, first, afterTS, afterRun, afterSeq)
+		table := fmt.Sprintf("jb_events_%d", eventsSeq.Add(1))
+		total, base, multi, err := s.materializeEvents(ctx, w, table)
+		// The table may exist even when materializing failed after creating it.
+		defer func() {
+			_, _ = s.db.ExecContext(context.WithoutCancel(ctx), "DROP TABLE IF EXISTS temp.main."+table)
+		}()
+		if err != nil {
+			yield(core.Event{}, err)
+			return
+		}
+		for done := int64(0); done < total; {
+			evs, err := s.eventsPage(ctx, table, done, min(pageSize, total-done))
 			if err != nil {
 				yield(core.Event{}, err)
 				return
 			}
-			if len(evs) == pageSize || !first {
-				// More than one page: prove the window is the one the first page read.
+			done += int64(len(evs))
+			if multi && done == total {
+				// The last page is fetched: prove the window is the one the table was built from.
 				fp, err := s.fingerprint(ctx, w)
-				if err == nil && first {
-					base = fp
-				} else if err == nil && fp != base {
+				if err == nil && fp != base {
 					err = core.ErrEvidenceChanged
 				}
 				if err != nil {
@@ -780,17 +797,68 @@ func (s *Store) Events(ctx context.Context, w core.Window) iter.Seq2[core.Event,
 				}
 			}
 			for _, ev := range evs {
-				if !yield(ev.Event, nil) {
+				if !yield(ev, nil) {
 					return
 				}
 			}
-			if len(evs) < pageSize {
-				return
-			}
-			first = false
-			afterTS, afterRun, afterSeq = ts(last.Time), last.run, last.seq
 		}
 	}
+}
+
+// eventsWinners builds the scratch table of the window's distinct events. Parameters:
+// lower and upper ts bound. n numbers the rows in output order, from 1.
+const eventsWinners = `
+CREATE TEMP TABLE %s AS
+WITH base AS (
+	SELECT e.rowid AS rid, e.run_id, e.seq, e.ts, e.doc_sha256, r.created_at, e.returners,
+	       e.doc_ident AS ident,
+	       row_number() OVER (PARTITION BY e.run_id, e.doc_ident, e.ts, e.doc_sha256
+	                          ORDER BY e.seq) AS ord
+	FROM events e LEFT JOIN runs r ON r.run_id = e.run_id
+	WHERE e.ts >= CAST(? AS TIMESTAMPTZ) AND e.ts < CAST(? AS TIMESTAMPTZ)
+), cand AS (
+	-- who returned the document in any stored run, not only the newest one kept below
+	SELECT *, list_distinct(flatten(list(coalesce(returners, []::VARCHAR[]))
+	                                OVER (PARTITION BY ident, ts, doc_sha256, ord))) AS ret
+	FROM base
+), winners AS (
+	SELECT * FROM cand
+	QUALIFY row_number() OVER (PARTITION BY ident, ts, doc_sha256, ord
+	                           ORDER BY created_at DESC NULLS LAST, run_id DESC) = 1
+)
+SELECT row_number() OVER (ORDER BY ts, run_id, seq) AS n, rid, run_id, seq, ts, doc_sha256, ret
+FROM winners`
+
+// materializeEvents builds the scratch table and, when the read will take more than one
+// page, fingerprints the window in the same transaction, so the table and the print
+// describe the same state. It returns the number of distinct events.
+func (s *Store) materializeEvents(ctx context.Context, w core.Window, table string) (total int64, base windowPrint, multi bool, err error) {
+	unavailable := func(err error) error { return fmt.Errorf("%w: %v", core.ErrSourceUnavailable, err) }
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, base, false, unavailable(err)
+	}
+	defer func() { _ = tx.Rollback() }() // no-op after Commit
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(eventsWinners, table), ts(w.From), ts(w.To)); err != nil {
+		return 0, base, false, unavailable(err)
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM temp.main."+table).Scan(&total); err != nil {
+		return 0, base, false, unavailable(err)
+	}
+	multi = total >= pageSize
+	if multi {
+		err := tx.QueryRowContext(ctx, `
+			SELECT count(*), coalesce(bit_xor(hash(run_id, seq, ts, doc_sha256)), 0)
+			FROM events WHERE ts >= CAST(? AS TIMESTAMPTZ) AND ts < CAST(? AS TIMESTAMPTZ)`,
+			ts(w.From), ts(w.To)).Scan(&base.n, &base.xor)
+		if err != nil {
+			return 0, base, false, unavailable(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, base, false, unavailable(err)
+	}
+	return total, base, multi, nil
 }
 
 // windowPrint identifies the stored rows of a window: how many, and an xor of a hash
@@ -812,86 +880,49 @@ func (s *Store) fingerprint(ctx context.Context, w core.Window) (windowPrint, er
 	return p, nil
 }
 
-type pagedEvent struct {
-	core.Event
-	run string
-	seq int64
-}
-
-// eventsQuery returns one page of distinct events. Parameters: lower ts bound, upper
-// ts bound, then the keyset cursor (ts, run_id, seq) strictly after which to read. The
-// first page passes a cursor below every row.
-const eventsQuery = `
-WITH base AS (
-	SELECT e.rowid AS rid, e.run_id, e.seq, e.ts, e.doc_sha256, r.created_at, e.returners,
-	       e.doc_ident AS ident,
-	       row_number() OVER (PARTITION BY e.run_id, e.doc_ident, e.ts, e.doc_sha256
-	                          ORDER BY e.seq) AS ord
-	FROM events e LEFT JOIN runs r ON r.run_id = e.run_id
-	WHERE e.ts >= CAST(? AS TIMESTAMPTZ) AND e.ts < CAST(? AS TIMESTAMPTZ)
-), cand AS (
-	-- who returned the document in any stored run, not only the newest one kept below
-	SELECT *, list_distinct(flatten(list(coalesce(returners, []::VARCHAR[]))
-	                                OVER (PARTITION BY ident, ts, doc_sha256, ord))) AS ret
-	FROM base
-), winners AS (
-	SELECT * FROM cand
-	QUALIFY row_number() OVER (PARTITION BY ident, ts, doc_sha256, ord
-	                           ORDER BY created_at DESC NULLS LAST, run_id DESC) = 1
-), page AS (
-	SELECT rid, run_id, seq, ret FROM winners
-	WHERE (ts, run_id, seq) > (CAST(? AS TIMESTAMPTZ), ?, ?)
-	ORDER BY ts, run_id, seq LIMIT ` + "2000" + `
-)
-SELECT p.run_id, p.seq, e.ts, e.source, e.kind, CAST(e.fields AS VARCHAR), e.raw, CAST(to_json(p.ret) AS VARCHAR)
-FROM page p JOIN events e ON e.rowid = p.rid
-ORDER BY e.ts, p.run_id, p.seq`
-
-func (s *Store) eventsPage(ctx context.Context, w core.Window, first bool, afterTS, afterRun string, afterSeq int64) ([]pagedEvent, pagedEvent, error) {
-	lower := w.From
-	cursorTS, cursorRun, cursorSeq := "0001-01-01T00:00:00Z", "", int64(-1)
-	if !first {
-		// Same-ts rows after the cursor still belong to this page, so read from afterTS.
-		cursorTS, cursorRun, cursorSeq = afterTS, afterRun, afterSeq
-		if t, err := time.Parse(time.RFC3339Nano, afterTS); err == nil && t.After(lower) {
-			lower = t
-		}
-	}
-	rows, err := s.db.QueryContext(ctx, eventsQuery, ts(lower), ts(w.To), cursorTS, cursorRun, cursorSeq)
+// eventsPage reads want events from the scratch table, the rows numbered after done.
+// A row that no longer matches the stored row it was built from is core.ErrEvidenceChanged.
+func (s *Store) eventsPage(ctx context.Context, table string, done, want int64) ([]core.Event, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT e.ts, e.source, e.kind, CAST(e.fields AS VARCHAR), e.raw, CAST(to_json(p.ret) AS VARCHAR)
+		FROM temp.main.`+table+` p
+		JOIN events e ON e.rowid = p.rid AND e.run_id = p.run_id AND e.seq = p.seq
+		             AND e.ts = p.ts AND e.doc_sha256 = p.doc_sha256
+		WHERE p.n > ? AND p.n <= ?
+		ORDER BY p.n`, done, done+want)
 	if err != nil {
-		return nil, pagedEvent{}, fmt.Errorf("%w: %v", core.ErrSourceUnavailable, err)
+		return nil, fmt.Errorf("%w: %v", core.ErrSourceUnavailable, err)
 	}
 	defer rows.Close()
-	var out []pagedEvent
+	out := make([]core.Event, 0, want)
 	for rows.Next() {
 		var (
-			pe     pagedEvent
+			ev     core.Event
 			fields sql.NullString
 			ret    sql.NullString
 		)
-		if err := rows.Scan(&pe.run, &pe.seq, &pe.Time, &pe.Source, &pe.Kind, &fields, &pe.Raw, &ret); err != nil {
-			return nil, pagedEvent{}, err
+		if err := rows.Scan(&ev.Time, &ev.Source, &ev.Kind, &fields, &ev.Raw, &ret); err != nil {
+			return nil, err
 		}
 		if ret.Valid && ret.String != "" && ret.String != "[]" {
-			if err := json.Unmarshal([]byte(ret.String), &pe.Returners); err != nil {
-				return nil, pagedEvent{}, fmt.Errorf("event returners: %w", err)
+			if err := json.Unmarshal([]byte(ret.String), &ev.Returners); err != nil {
+				return nil, fmt.Errorf("event returners: %w", err)
 			}
-			slices.Sort(pe.Returners) // list_distinct has no order
+			slices.Sort(ev.Returners) // list_distinct has no order
 		}
-		pe.Time = pe.Time.UTC()
-		if pe.Fields, err = decodeObject(fields); err != nil {
-			return nil, pagedEvent{}, fmt.Errorf("event fields: %w", err)
+		ev.Time = ev.Time.UTC()
+		if ev.Fields, err = decodeObject(fields); err != nil {
+			return nil, fmt.Errorf("event fields: %w", err)
 		}
-		out = append(out, pe)
+		out = append(out, ev)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, pagedEvent{}, err
+		return nil, err
 	}
-	var last pagedEvent
-	if len(out) > 0 {
-		last = out[len(out)-1]
+	if int64(len(out)) != want {
+		return nil, core.ErrEvidenceChanged
 	}
-	return out, last, nil
+	return out, nil
 }
 
 // AppendReputation appends observations to the time series. Nothing is updated or
